@@ -8,6 +8,7 @@
 #include <atomic>
 
 #include <borealis/core/input.hpp>
+#include <borealis/core/thread.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/dialog.hpp>
 #include <borealis/views/progress_spinner.hpp>
@@ -120,6 +121,8 @@ public:
         start();
     }
 
+    ~PlayerOverlay() override { alive->store(false); }
+
     void stop() {
         // A record is written before the player is torn down, so closing the
         // application mid-episode still keeps the progress.
@@ -175,11 +178,20 @@ private:
             if (!chain.empty()) player_->setShader(chain);
         }
 
-        player_->setStateCallback([this](const PlaybackState& state) {
-            updateStatus(state);
+        auto aliveFlag = alive;
+        player_->setStateCallback([this, aliveFlag](const PlaybackState& state) {
+            // mpv reports progress from its own event thread; every UI write
+            // is queued onto the main thread.
+            brls::sync([this, aliveFlag, state]() {
+                if (!aliveFlag->load()) return;
+                updateStatus(state);
+            });
         });
-        player_->setErrorCallback([this](const std::string& message) {
-            statusLabel->setText("播放失败：" + message);
+        player_->setErrorCallback([this, aliveFlag](const std::string& message) {
+            brls::sync([this, aliveFlag, message]() {
+                if (!aliveFlag->load()) return;
+                statusLabel->setText("播放失败：" + message);
+            });
         });
 
         resolveAndPlay();
@@ -199,20 +211,22 @@ private:
                 return DanmakuRepository::instance().forBangumiEpisode(bangumiId, index + 1);
             },
             [this, aliveFlag, url, plugin](std::vector<DanmakuEntry> entries) {
-                if (!aliveFlag->load()) return;
-                if (danmaku_) danmaku_->setEntries(std::move(entries));
+                brls::sync([this, aliveFlag, url, plugin, entries = std::move(entries)]() {
+                    if (!aliveFlag->load()) return;
+                    if (danmaku_) danmaku_->setEntries(entries);
 
-                // The episode page URL is what a rule gives us; a source that
-                // serves the stream directly is opened as it is.
-                std::map<std::string, std::string> headers;
-                Plugin rule;
-                if (PluginRepository::instance().find(plugin, rule)) {
-                    if (!rule.userAgent.empty()) headers["user-agent"] = rule.userAgent;
-                    headers["referer"] = rule.referer.empty() ? rule.baseUrl : rule.referer;
-                }
+                    // The episode page URL is what a rule gives us; a source that
+                    // serves the stream directly is opened as it is.
+                    std::map<std::string, std::string> headers;
+                    Plugin rule;
+                    if (PluginRepository::instance().find(plugin, rule)) {
+                        if (!rule.userAgent.empty()) headers["user-agent"] = rule.userAgent;
+                        headers["referer"] = rule.referer.empty() ? rule.baseUrl : rule.referer;
+                    }
 
-                player_->open(url, headers);
-                statusLabel->setText("正在缓冲…");
+                    player_->open(url, headers);
+                    statusLabel->setText("正在缓冲…");
+                });
             });
     }
 

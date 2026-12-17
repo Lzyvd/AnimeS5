@@ -114,6 +114,7 @@ protected:
 class AsyncBangumiCard : public BangumiCard {
 public:
     AsyncBangumiCard();
+    ~AsyncBangumiCard() override { alive->store(false); }
     void setItemWithCover(const BangumiItem& item);
 
     static brls::View* create();

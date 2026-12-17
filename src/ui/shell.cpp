@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include <borealis.hpp>
+#include <borealis/core/thread.hpp>
 #include <borealis/core/input.hpp>
 #include <borealis/views/button.hpp>
 #include <nanovg.h>
@@ -271,6 +272,9 @@ brls::View* AsyncBangumiCard::create() { return new AsyncBangumiCard(); }
 
 void AsyncBangumiCard::setItemWithCover(const BangumiItem& item) {
     setItem(item);
+    // A recycled card must not keep showing the previous cover when the new
+    // item has none.
+    if (item.imageUrl.empty()) cover->setImageFromMem(nullptr, 0);
     loadCover(item.imageUrl);
 }
 
@@ -280,12 +284,13 @@ void AsyncBangumiCard::loadCover(const std::string& url) {
     auto aliveFlag = alive;
 
     ImageCache::instance().load(accelerated, [this, aliveFlag](const std::string& bytes) {
-        // The card may have been recycled or destroyed while the cover was
-        // downloading; writing into it then would touch freed memory.
-        if (!aliveFlag->load()) return;
-        if (bytes.empty()) return;
-        cover->setImageFromMem(reinterpret_cast<const unsigned char*>(bytes.data()),
-                               static_cast<int>(bytes.size()));
+        // The cache reports from a worker thread; the view is updated on the
+        // main thread and only while the card is still alive.
+        brls::sync([this, aliveFlag, bytes]() {
+            if (!aliveFlag->load() || bytes.empty()) return;
+            cover->setImageFromMem(reinterpret_cast<const unsigned char*>(bytes.data()),
+                                   static_cast<int>(bytes.size()));
+        });
     });
 }
 

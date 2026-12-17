@@ -7,6 +7,7 @@
 #include <map>
 
 #include <borealis.hpp>
+#include <borealis/core/thread.hpp>
 #include <borealis/core/input.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/dialog.hpp>
@@ -231,6 +232,8 @@ namespace {
 /// The detail page: cover, synopsis, the source picker and the episode list.
 class DetailOverlay : public Overlay {
 public:
+    ~DetailOverlay() override { alive->store(false); }
+
     DetailOverlay(Shell* shell, const BangumiItem& item)
         : Overlay(item.displayName()), shell_(shell), item_(item) {
         auto* content = this->content();
@@ -249,13 +252,16 @@ public:
 
         if (!item.imageUrl.empty()) {
             auto aliveFlag = alive;
-            ImageCache::instance().load(BangumiApi::accelerateImage(item.imageUrl),
-                                        [cover, aliveFlag](const std::string& bytes) {
-                                            if (!aliveFlag->load() || bytes.empty()) return;
-                                            cover->setImageFromMem(
-                                                reinterpret_cast<const unsigned char*>(bytes.data()),
-                                                static_cast<int>(bytes.size()));
-                                        });
+            ImageCache::instance().load(
+                BangumiApi::accelerateImage(item.imageUrl),
+                [cover, aliveFlag](const std::string& bytes) {
+                    brls::sync([cover, aliveFlag, bytes]() {
+                        if (!aliveFlag->load() || bytes.empty()) return;
+                        cover->setImageFromMem(
+                            reinterpret_cast<const unsigned char*>(bytes.data()),
+                            static_cast<int>(bytes.size()));
+                    });
+                });
         }
 
         auto* info = new brls::Box(brls::Axis::COLUMN);
@@ -399,9 +405,11 @@ public:
             },
             [this, aliveFlag](
                       std::vector<std::pair<Plugin, std::vector<SearchItem>>> results) {
-                if (!aliveFlag->load()) return;
-                sources = results;
-                renderSources();
+                brls::sync([this, aliveFlag, results = std::move(results)]() {
+                    if (!aliveFlag->load()) return;
+                    sources = results;
+                    renderSources();
+                });
             });
     }
 
@@ -495,8 +503,10 @@ public:
                 return engine.queryChapters(plugin, source);
             },
             [this, aliveFlag, plugin, item](RuleChapterResult result) {
-                if (!aliveFlag->load()) return;
-                renderChapters(plugin, result);
+                brls::sync([this, aliveFlag, plugin, item, result = std::move(result)]() {
+                    if (!aliveFlag->load()) return;
+                    renderChapters(plugin, result);
+                });
             });
     }
 

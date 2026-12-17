@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include <borealis/core/input.hpp>
+#include <borealis/core/thread.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/dialog.hpp>
 
@@ -24,6 +25,8 @@ namespace {
 
 class RuleManagerOverlay : public Overlay {
 public:
+    ~RuleManagerOverlay() override { alive->store(false); }
+
     explicit RuleManagerOverlay(Shell* shell) : Overlay("规则管理"), shell_(shell) {
         auto* content = this->content();
 
@@ -75,6 +78,7 @@ private:
     brls::Box* listBox = nullptr;
     std::vector<Plugin> rules;
     int focusedIndex = 0;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void render() {
         listBox->clearViews();
@@ -192,7 +196,8 @@ private:
 
     void updateFromRepository() {
         brls::Application::notify("正在从规则仓库更新…");
-        ThreadPool::instance().post([this]() {
+        auto aliveFlag = alive;
+        ThreadPool::instance().post([this, aliveFlag]() {
             std::vector<std::string> failures;
             int added = 0;
             int updated = 0;
@@ -200,8 +205,11 @@ private:
             std::string message = ok ? "更新完成：新增 " + std::to_string(added) + " 条，更新 " +
                                            std::to_string(updated) + " 条"
                                      : "更新失败：" + (failures.empty() ? "未知错误" : failures.front());
-            brls::Application::notify(message);
-            render();
+            brls::sync([this, aliveFlag, message]() {
+                if (!aliveFlag->load()) return;
+                brls::Application::notify(message);
+                render();
+            });
         });
     }
 
@@ -327,6 +335,8 @@ namespace {
 /// The settings overlay: a list of sub-pages, selected by id.
 class SettingsOverlay : public Overlay {
 public:
+    ~SettingsOverlay() override { alive->store(false); }
+
     SettingsOverlay(Shell* shell, const std::string& id)
         : Overlay(titleFor(id)), shell_(shell), id_(id) {
         auto* content = this->content();
@@ -344,6 +354,7 @@ public:
 private:
     Shell* shell_ = nullptr;
     std::string id_;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     static std::string titleFor(const std::string& id) {
         if (id == "history") return "观看历史";
@@ -618,7 +629,10 @@ private:
                 ThreadPool::instance().post([]() {
                     const int merged = CollectStore::instance().syncFromBangumi();
                     CollectStore::instance().syncToBangumi();
-                    brls::Application::notify("同步完成，共同步 " + std::to_string(merged) + " 个条目");
+                    brls::sync([merged]() {
+                        brls::Application::notify("同步完成，共同步 " + std::to_string(merged) +
+                                                  " 个条目");
+                    });
                 });
                 return true;
             });
@@ -721,7 +735,7 @@ private:
             list->addView(name);
 
             auto* version = new brls::Label();
-            version->setText("版本 1.0.0");
+            version->setText("版本 1.0.1");
             version->setFontSize(type::titleMedium);
             version->setTextColor(nvgColor(currentScheme().onSurface));
             version->setMarginTop(space::xs);

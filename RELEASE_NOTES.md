@@ -1,6 +1,6 @@
-# AnimeS5 v1.0.0
+# AnimeS5 v1.0.1
 
-PS5 一站式追番弹幕平台首个可上传版本。基于 ps5-payload-sdk 的 PS5 homebrew，兼容 Kazumi 规则格式。
+PS5 一站式追番弹幕平台（稳定性修复版）。基于 ps5-payload-sdk 的 PS5 homebrew，兼容 Kazumi 规则格式。
 
 ## 安装
 
@@ -24,6 +24,12 @@ PS5upload 会依据 `sce_sys/param.json` 识别为应用文件夹。
 - HTTP / SOCKS5 代理，bangumi 与 GitHub 镜像
 - Material Design 3 主题，7 套种子色
 
+## v1.0.1 修复
+
+- 后台线程改为经主线程调度更新 UI（`brls::sync`），消除真机随机崩溃风险
+- 页面/浮层销毁时置位生命周期标记，防止异步回调访问已释放对象
+- 卡片复用无封面条目时清空旧封面
+
 ## 已验证
 
 - 规则引擎自检 175 项全部通过
@@ -40,4 +46,4 @@ PS5upload 会依据 `sce_sys/param.json` 识别为应用文件夹。
 
 ## 附件
 
-- `AnimeS5-PS5-v1.0.0.zip` — 可直接上传的应用文件夹（解压得 `PPSA99505/`）
+- `AnimeS5-PS5-v1.0.1.zip` — 可直接上传的应用文件夹（解压得 `PPSA99505/`）

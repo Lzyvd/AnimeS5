@@ -6,6 +6,7 @@
 #include <map>
 
 #include <borealis.hpp>
+#include <borealis/core/thread.hpp>
 #include <borealis/core/input.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/dialog.hpp>
@@ -114,6 +115,7 @@ brls::View* makeLoading() {
 /// 推荐：Bangumi 热度榜，默认启动页。
 class RecommendPage : public ShellPage {
 public:
+    ~RecommendPage() override { alive->store(false); }
     explicit RecommendPage(Shell* shell) : shell_(shell) {}
 
     void onShow() override {
@@ -173,19 +175,21 @@ private:
             return BangumiApi::instance().trends(24, currentOffset);
         },
             [this, aliveFlag, append](std::vector<BangumiItem> result) {
-            if (!aliveFlag->load()) return;
-            loading = false;
-            if (!append) items.clear();
-            // The mirror can repeat an entry across pages; keep the list unique.
-            for (const auto& item : result) {
-                const bool known = std::any_of(items.begin(), items.end(),
-                                               [&item](const BangumiItem& existing) {
-                                                   return existing.id == item.id;
-                                               });
-                if (!known) items.push_back(item);
-            }
-            offset = static_cast<int>(items.size());
-            render();
+            brls::sync([this, aliveFlag, append, result = std::move(result)]() {
+                if (!aliveFlag->load()) return;
+                loading = false;
+                if (!append) items.clear();
+                // The mirror can repeat an entry across pages; keep the list unique.
+                for (const auto& item : result) {
+                    const bool known = std::any_of(items.begin(), items.end(),
+                                                   [&item](const BangumiItem& existing) {
+                                                       return existing.id == item.id;
+                                                   });
+                    if (!known) items.push_back(item);
+                }
+                offset = static_cast<int>(items.size());
+                render();
+            });
         });
     }
 
@@ -211,6 +215,7 @@ private:
 /// 搜索：关键词 + 筛选面板。
 class SearchPage : public ShellPage {
 public:
+    ~SearchPage() override { alive->store(false); }
     explicit SearchPage(Shell* shell) : shell_(shell) {}
 
     void onShow() override {
@@ -337,12 +342,15 @@ private:
 
         const SearchFilter current = filter;
         auto aliveFlag = alive;
-        ThreadPool::instance().postThen<BangumiSearchPage>([current]() { return BangumiApi::instance().search(current, 20, 0); },
+        ThreadPool::instance().postThen<BangumiSearchPage>(
+            [current]() { return BangumiApi::instance().search(current, 20, 0); },
             [this, aliveFlag](BangumiSearchPage page) {
-                if (!aliveFlag->load()) return;
-                loading = false;
-                items = page.items;
-                render();
+                brls::sync([this, aliveFlag, page = std::move(page)]() {
+                    if (!aliveFlag->load()) return;
+                    loading = false;
+                    items = page.items;
+                    render();
+                });
             });
     }
 
@@ -367,6 +375,7 @@ private:
 /// 时间表：每日放送，可切换季度。
 class TimelinePage : public ShellPage {
 public:
+    ~TimelinePage() override { alive->store(false); }
     explicit TimelinePage(Shell* shell) : shell_(shell) {}
 
     void onShow() override {
@@ -433,10 +442,12 @@ private:
                 return BangumiApi::instance().calendarBySeason(currentSeason);
             },
             [this, aliveFlag](std::vector<std::vector<BangumiItem>> result) {
-                if (!aliveFlag->load()) return;
-                loading = false;
-                week = result;
-                render();
+                brls::sync([this, aliveFlag, result = std::move(result)]() {
+                    if (!aliveFlag->load()) return;
+                    loading = false;
+                    week = result;
+                    render();
+                });
             });
     }
 
@@ -495,6 +506,7 @@ private:
 /// 追番：本地收藏，按状态分组。
 class CollectPage : public ShellPage {
 public:
+    ~CollectPage() override { alive->store(false); }
     explicit CollectPage(Shell* shell) : shell_(shell) {}
 
     void onShow() override {
@@ -531,6 +543,7 @@ private:
     ChipRow* typeRow = nullptr;
     brls::Box* body = nullptr;
     int selectedType = 0;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void selectType(int index) {
         for (int i = 0; i < 6; ++i) typeRow->setSelected(i, i == index);
@@ -544,11 +557,15 @@ private:
             return;
         }
         showToast(shell_, "正在同步…");
-        ThreadPool::instance().post([this]() {
+        auto aliveFlag = alive;
+        ThreadPool::instance().post([this, aliveFlag]() {
             const int merged = CollectStore::instance().syncFromBangumi();
             CollectStore::instance().syncToBangumi();
-            showToast(shell_, "同步完成，共同步 " + std::to_string(merged) + " 个条目");
-            render();
+            brls::sync([this, aliveFlag, merged]() {
+                if (!aliveFlag->load()) return;
+                showToast(shell_, "同步完成，共同步 " + std::to_string(merged) + " 个条目");
+                render();
+            });
         });
     }
 
