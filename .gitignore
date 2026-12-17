@@ -1,0 +1,25 @@
+# Build output
+/cmake-build-*/
+/build/
+/dist/
+*.elf
+*.o
+*.a
+
+# The signed title is a release artifact, not source
+/eboot.bin
+/imports.txt
+
+# Third-party checkouts fetched by scripts/ps5/title/fetch_deps.sh
+/ps5-deps/
+/.cache/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,145 @@
+# AnimeS5
+
+PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Kazumi) 的规则格式，可直接导入
+[KazumiRules](https://github.com/Predidit/KazumiRules) 规则仓库。
+
+## 安装
+
+**前置条件**（缺一不可）：
+
+- 已越狱的 PS5，固件 **13.6**（公开越狱上限为 13.60）
+- **kstuff**（或 kstuff-ng）已加载
+- **ShadowMountPlus 1.7beta6+**（文件夹 title 加载器）
+
+**步骤**：
+
+1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
+   - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
+   - 也可以先解压 `AnimeS5-PS5-v1.0.0.zip` 再上传，或用 FTP 传到同一路径
+2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
+3. 打开即可。首次进入会自动加载默认规则
+
+> 不要只传 `eboot.bin`：文件夹里的 `sce_module/libc.prx`、`sce_sys/`、`resources/` 都是运行必需。
+
+## 界面
+
+大屏 MD3 布局：顶部一级菜单栏，中间内容，**右下角按键提示**。
+
+| 一级菜单 | 内容 |
+|---|---|
+| **搜索** | 关键词搜索 + 筛选面板（排序、标签、星期、季度、评分、NSFW） |
+| **推荐** | Bangumi 热度榜，**默认启动页** |
+| **时间表** | 每日放送，可切换季度 |
+| **追番** | 本地收藏，按在看/想看/看过/搁置/抛弃分组，可与 Bangumi 同步 |
+| **我的** | 历史、下载、规则管理、播放/弹幕/网络/界面/同步/存储/日志/关于 |
+
+- **L1 / R1** 切换一级菜单
+- 启动页可在「我的 → 界面 → 启动页面」更改
+- 主题配色可在「我的 → 界面 → 主题配色」切换（7 套 MD3 种子色）
+
+## 规则
+
+「我的 → 规则管理」：
+
+- **从仓库更新**：下载 KazumiRules 仓库全部规则
+- **导入规则**：粘贴规则 JSON 或 `kazumi://` 分享链接（支持多条、去重）
+- **规则仓库**：自定义仓库地址（须为 raw 文件地址，不能是 GitHub 网页地址）
+- **新建/编辑规则**：XPath 与 API 两种模式，带校验
+
+规则仓库、番剧条目、图片三项分别支持直连与镜像；访问受阻时自动回退到其他镜像。
+
+## 播放
+
+- 硬解（4K / HDR）、倍速、选集、线路切换
+- 弹幕来自弹弹（DanDanPlay），按 Bangumi 条目自动匹配
+- **超分辨率**：Anime4K，效率档 / 质量档，片段或计算着色器
+- 播放进度自动记录，「我的 → 观看历史」可续播
+
+## 代理
+
+「我的 → 网络与代理」可配置 HTTP / SOCKS5 代理（地址、端口、用户名、密码）。
+
+## 数据目录
+
+全部数据在 `/data/AnimeS5/`：
+
+```
+settings.json     设置
+rules/            规则
+collect.json      追番
+history.json      观看历史
+downloads/        下载
+cache/            Cookie 与图片缓存
+shaders/          超分着色器（从只读资源拷出）
+animes5.log       运行日志
+```
+
+## 从源码构建
+
+```bash
+# 1. 依赖（约 700 MB，全部固定版本并校验）
+scripts/ps5/title/fetch_deps.sh
+
+# 2. 模块转换器、静态 SDL2
+scripts/ps5/title/build_native_tool.sh
+scripts/ps5/title/build_sdl2.sh
+
+# 3. libmpv
+PS5_PAYLOAD_SDK=<sdk> scripts/ps5/build_libmpv.sh
+
+# 4. 编译
+export PS5_PAYLOAD_SDK=<sdk>
+cmake -B cmake-build-ps5 -DCMAKE_BUILD_TYPE=Release -DPLATFORM_PS5=ON -DPS5_NATIVE_TITLE=ON
+cmake --build cmake-build-ps5 -j
+
+# 5. 打包成可上传的文件夹
+cmake --build cmake-build-ps5 --target AnimeS5.title
+```
+
+产物在 `dist/PPSA99505/`。
+
+重新生成图标与封面：`python3 scripts/make_artwork.py --out scripts/ps5/sce_sys`
+
+## 规则引擎自检
+
+```bash
+g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
+    tests/rule_engine_test.cpp src/core/*.cpp src/rule/*.cpp src/api/api.cpp \
+    $(pkg-config --libs libxml-2.0 libcurl) -lssl -lcrypto -lpthread -o rule_test
+./rule_test
+```
+
+175 项检查覆盖规则模型、导入、XPath/API 策略、剧集地址规范化、反爬检测、
+JSONPath、搜索筛选、代理与镜像。
+
+## 已知限制
+
+- 沙箱内无法访问 `api.bgm.tv` / `next.bgm.tv`，因此**官方直连接口未经真机验证**；
+  镜像接口（`api.kazumi.fyi`）与规则仓库已实测可用。主机上若直连可用，默认走直连。
+- 镜像的搜索接口需要签名凭据，本项目未内置，**关键词搜索固定走官方接口**。
+- 视频源站点会变动，规则失效时需在规则管理中更新。
+- 播放地址解析依赖规则与站点结构，未在真机上逐源验证。
+
+## 目录结构
+
+```
+src/core/     HTTP、存储、日志、工具、图片缓存、追番/历史/下载
+src/api/      Bangumi、弹弹、规则仓库、trace.moe
+src/rule/     规则模型与引擎（XPath + API）
+src/player/   mpv 封装、弹幕、超分
+src/ui/       MD3 主题、Shell、五个页面与各浮层
+scripts/ps5/  构建链与 sce_sys 资产
+tests/        规则引擎自检
+dist/         可上传的成品
+```
+
+## 致谢与许可
+
+- 规则格式与仓库：[Kazumi](https://github.com/Predidit/Kazumi)、[KazumiRules](https://github.com/Predidit/KazumiRules)
+- 界面框架：borealis
+- 播放：mpv、FFmpeg
+- 超分着色器：Anime4K（bloc97，MIT，见 `assets/shaders/LICENSE`）
+- 字体：Adobe 思源黑体（SIL OFL，见 `assets/font/LICENSE.txt`）
+- PS5 构建链参考：[wiliwili](https://github.com/carlchina/wiliwili) 的 PS5 移植
+
+本项目仅供学习与个人使用。视频源由用户自行通过规则导入，请遵守当地法律与版权规定。

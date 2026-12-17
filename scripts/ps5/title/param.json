@@ -1,0 +1,41 @@
+{
+  "ageLevel": {
+    "default": 0
+  },
+  "applicationCategoryType": 65536,
+  "applicationDrmType": "free",
+  "attribute": 1644167168,
+  "attribute2": 0,
+  "attribute3": 1048576,
+  "conceptId": "99505",
+  "contentBadgeType": 2,
+  "contentId": "UP9000-PPSA99505_00-ANIMES5000000001",
+  "contentVersion": "01.000.000",
+  "downloadDataSize": 256,
+  "gameIntent": {
+    "permittedIntents": [
+      {
+        "intentType": "launchActivity"
+      }
+    ]
+  },
+  "localizedParameters": {
+    "defaultLanguage": "zh-Hans",
+    "zh-Hans": {
+      "titleName": "AnimeS5"
+    },
+    "en-US": {
+      "titleName": "AnimeS5"
+    }
+  },
+  "masterVersion": "01.00",
+  "pubtools": {
+    "creationDate": "2026-01-01 00:00:00",
+    "loudnessSnd0": "-28.00",
+    "toolVersion": "2.00"
+  },
+  "requiredSystemSoftwareVersion": "0x0000000000000000",
+  "sdkVersion": "0x0000000000000000",
+  "titleId": "PPSA99505",
+  "versionFileUri": ""
+}
