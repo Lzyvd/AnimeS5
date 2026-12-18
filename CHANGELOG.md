@@ -1,3 +1,21 @@
+# AnimeS5 v1.0.3
+
+修复进入 `createWindow` 时的 SIGSEGV（RIP=0）。
+
+## 修复
+
+- **Vulkan 空指针崩溃**：原生 title 无法加载动态 `libvulkan.so`，Vulkan 函数导入槽位为 0，
+  第一次 `vkCreateInstance` 即跳转到 0。改用 ps5-opengl 的 OpenGL 4.5 后端
+  （静态 `libPS5OpenGL.a` 随 title 链接），不再导入任何 Vulkan 符号
+- `CMakeLists.txt` 的 `USE_VULKAN` 默认值改为 `OFF`
+
+## 验证
+
+- 新 eboot 的 `imports.txt` 中 Vulkan 符号为 0
+- PS5 交叉编译通过，native title 签名 `integrity: valid`
+
+---
+
 # AnimeS5 v1.0.2
 
 修复启动即崩溃的问题。

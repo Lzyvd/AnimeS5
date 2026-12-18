@@ -6,7 +6,10 @@ set(BOREALIS_LIBRARY ${BOREALIS_DIR}/library)
 # Platform options, including PLATFORM_PS5.
 include(${BOREALIS_LIBRARY}/cmake/commonOption.cmake)
 
-option(USE_VULKAN "Use the Vulkan backend on PS5" ON)
+# A native title cannot load the dynamic libvulkan.so, and a static RADV
+# archive is not part of the pinned dependencies, so the OpenGL backend - the
+# static ps5-opengl SDK the title build links - is the default.
+option(USE_VULKAN "Use the Vulkan backend on PS5" OFF)
 if (USE_VULKAN)
     list(APPEND APP_PLATFORM_OPTION -DBOREALIS_USE_VULKAN)
 endif ()
