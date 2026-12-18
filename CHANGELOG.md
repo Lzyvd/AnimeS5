@@ -1,3 +1,30 @@
+# AnimeS5 v1.0.4
+
+修复进入主界面时的崩溃，并补上视频与弹幕渲染。
+
+## 修复
+
+- **进入主界面崩溃（SIGSEGV）**：`brls::Activity()` 默认构造时 `createContentView()`
+  为空，`pushActivity()` 又会重新 `setContentView(null)`，随后 `nullptr->setParentActivity()`
+  写入 `0x5a8` 崩溃。改为 `new brls::Activity(shell)` 传入内容视图
+- **焦点悬空**：视图销毁时 `giveFocus(nullptr)` 实际不会清空 `currentFocus`（只接受非空目标），
+  新增 `forgetFocus()` 并在析构时清除；运行循环每帧检测空焦点并恢复到顶层浮层/当前页/当前菜单
+- **浮层输入与布局**：浮层改为绝对定位覆盖全屏，打开时捕获焦点；关闭后恢复焦点
+- **回调生命周期**：筛选面板、规则编辑器的 `draft` 从栈变量改为共享所有权；
+  详情页线路回调不再引用 `renderChapters` 的参数；删除子视图改为延迟释放
+- **规则管理**：Y/X 按当前焦点所在行操作，重建后恢复焦点
+- **页面按键**：提示栏中的 Y/X/LB/RB 绑定真实动作，焦点在菜单栏时同样可用
+- **视频渲染**：接入 mpv OpenGL 渲染到离屏纹理并经 nanovg 绘制；修正 mpv GL 解析器上下文
+- **弹幕渲染**：按播放时间布局弹幕并叠加在画面上；历史进度在关闭/切集时正确保存
+- **日志**：镜像到 stderr，可在 title 日志中看到；数据目录不可写时回退 `/download0/AnimeS5`
+
+## 验证
+
+- 规则引擎自检 175 项全部通过
+- PS5 交叉编译通过，native title 签名 `integrity: valid`
+
+---
+
 # AnimeS5 v1.0.3
 
 修复进入 `createWindow` 时的 SIGSEGV（RIP=0）。

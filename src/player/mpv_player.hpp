@@ -69,6 +69,8 @@ public:
 
     /// Draws the current frame into the bound framebuffer.
     void render(int width, int height);
+    /// Draws the current frame into an offscreen framebuffer object.
+    void renderToFbo(unsigned int fbo, int width, int height);
 
     /// Reports a finished frame, which mpv uses for its timing.
     void reportSwap();

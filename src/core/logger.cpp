@@ -97,13 +97,18 @@ void Logger::log(LogLevel level, const std::string& tag, const std::string& mess
     impl_->entries.push_back(entry);
     while (impl_->entries.size() > impl_->capacity) impl_->entries.pop_front();
 
+    const std::string line = format(entry) + "\n";
     if (impl_->file != nullptr) {
-        const std::string line = format(entry) + "\n";
         std::fwrite(line.data(), 1, line.size(), impl_->file);
         // Every line is flushed: on the console a crash aborts the process
         // without running the usual cleanup, and buffered lines would be lost.
         std::fflush(impl_->file);
     }
+    // stderr is redirected by the native title to its own log file; mirroring
+    // there keeps the log readable even when the data directory cannot be
+    // opened.
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fflush(stderr);
 }
 
 void Logger::debug(const std::string& tag, const std::string& message) {

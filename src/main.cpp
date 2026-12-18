@@ -153,15 +153,20 @@ int main(int argc, char* argv[]) {
 
     refreshTheme();
 
-    auto* activity = new brls::Activity();
     auto* shell = new Shell();
     shell->initialize();
-    activity->setContentView(shell);
+    // pushActivity() refills the activity from createContentView(), which is
+    // the view handed to the constructor; a default-constructed Activity has
+    // none and setContentView(nullptr) would dereference a null content view.
+    auto* activity = new brls::Activity(shell);
 
-    // A completion queue is drained on the UI thread, so network results are
-    // applied without locking the frame loop.
-    brls::Application::getRunLoopEvent()->subscribe([]() {
-        // Nothing to drain for now; the pages apply their own results.
+    // Whenever the focused view was destroyed (a rebuilt list, a closed
+    // overlay), the focus becomes empty; put it back on the topmost visible
+    // layer so input keeps working.
+    brls::Application::getRunLoopEvent()->subscribe([shell]() {
+        if (brls::Application::getCurrentFocus() == nullptr && shell != nullptr) {
+            shell->focusDefault();
+        }
     });
 
     brls::Application::pushActivity(activity);
@@ -173,5 +178,15 @@ int main(int argc, char* argv[]) {
 
     Logger::instance().info("app", "main loop finished");
     ThreadPool::instance().stop();
+#ifdef PS5
+    // Ask the console to return to the home screen the same way wiliwili does;
+    // falling off the end of main leaves the title suspended instead.
+    const int rc = sceSystemServiceLoadExec("exit", nullptr);
+    Logger::instance().error("app", "sceSystemServiceLoadExec exit returned " + std::to_string(rc));
+    Logger::instance().flush();
+    std::fflush(nullptr);
+    for (;;) sceKernelUsleep(100000);
+#else
     return 0;
+#endif
 }

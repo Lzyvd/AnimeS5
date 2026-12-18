@@ -14,11 +14,18 @@
 namespace animes5 {
 namespace {
 
-/// The GL functions mpv needs from the host.
+/// The GL entry points mpv asks the host for. `context` carries both the
+/// resolver and its own context, so a resolver with a context argument (not
+/// just a bare function pointer) can be used.
+struct GlResolver {
+    void* (*resolve)(void*, const char*) = nullptr;
+    void* context = nullptr;
+};
+
 void* getProcAddressShim(void* context, const char* name) {
-    using GetProcAddress = void* (*)(void*, const char*);
-    auto resolver = reinterpret_cast<GetProcAddress>(context);
-    return resolver == nullptr ? nullptr : resolver(context, name);
+    auto* resolver = static_cast<GlResolver*>(context);
+    if (resolver == nullptr || resolver->resolve == nullptr) return nullptr;
+    return resolver->resolve(resolver->context, name);
 }
 
 }  // namespace
@@ -35,8 +42,7 @@ struct MpvPlayer::Impl {
     ErrorCallback errorCallback;
 
     /// The GL resolver, kept for the render context's lifetime.
-    void* (*glResolver)(void*, const char*) = nullptr;
-    void* glContext = nullptr;
+    GlResolver glResolver;
 
     void setString(const char* name, const std::string& value) {
         if (handle == nullptr) return;
@@ -258,12 +264,13 @@ bool MpvPlayer::createRenderContext(void* (*getProcAddress)(void*, const char*),
     if (impl_->handle == nullptr || impl_->render != nullptr) return impl_->render != nullptr;
     if (getProcAddress == nullptr) return false;
 
-    impl_->glResolver = getProcAddress;
-    impl_->glContext = glContext;
+    // The resolver is called as resolve(glContext, name).
+    impl_->glResolver.resolve = getProcAddress;
+    impl_->glResolver.context = glContext;
 
     mpv_opengl_init_params glParams{};
-    glParams.get_proc_address = reinterpret_cast<void* (*)(void*, const char*)>(getProcAddressShim);
-    glParams.get_proc_address_ctx = reinterpret_cast<void*>(getProcAddress);
+    glParams.get_proc_address = getProcAddressShim;
+    glParams.get_proc_address_ctx = &impl_->glResolver;
 
     const char* apiType = MPV_RENDER_API_TYPE_OPENGL;
     mpv_render_param params[] = {
@@ -286,23 +293,23 @@ bool MpvPlayer::hasNewFrame() {
     return mpv_render_context_update(impl_->render) & MPV_RENDER_UPDATE_FRAME;
 }
 
-void MpvPlayer::render(int width, int height) {
+void MpvPlayer::render(int width, int height) { renderToFbo(0, width, height); }
+
+void MpvPlayer::renderToFbo(unsigned int fboId, int width, int height) {
     if (impl_->render == nullptr) return;
 
     int flip = 1;
+    mpv_opengl_fbo fbo{};
+    fbo.fbo = static_cast<int>(fboId);
+    fbo.w = width;
+    fbo.h = height;
+    // GL_RGBA8: the texture the caller attached to the framebuffer.
+    fbo.internal_format = 0x8058;
     mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_OPENGL_FBO, nullptr},
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
         {MPV_RENDER_PARAM_FLIP_Y, &flip},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    // The framebuffer is whatever the platform layer bound; mpv draws into it.
-    mpv_opengl_fbo fbo{};
-    fbo.fbo = 0;
-    fbo.w = width;
-    fbo.h = height;
-    fbo.internal_format = 0;
-    params[0].data = &fbo;
-
     mpv_render_context_render(impl_->render, params);
 }
 

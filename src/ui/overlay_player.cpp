@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
+#include <glad/glad.h>
+#include <nanovg.h>
 #include <borealis/core/input.hpp>
 #include <borealis/core/thread.hpp>
 #include <borealis/views/button.hpp>
@@ -22,8 +25,240 @@
 #include "../player/super_res.hpp"
 #include "overlay_base.hpp"
 
+// SDL2 and nanovg symbols the player needs; declared here so this file does not
+// have to pull in the SDL headers (which clash with glad's OpenGL types).
+extern "C" void* SDL_GL_GetProcAddress(const char* name);
+extern "C" int nvglCreateImageFromHandleGL3(NVGcontext* ctx, unsigned int textureId, int w, int h,
+                                            int flags);
+
 namespace animes5 {
 namespace {
+
+/// Draws the mpv picture (an offscreen GL texture) and the danmaku on top.
+///
+/// mpv renders into the texture after the UI frame has been presented, when
+/// the OpenGL state belongs to the application and nanovg is not mid-frame.
+/// draw() only samples that texture and draws text.
+class VideoView : public brls::Box {
+public:
+    VideoView() : brls::Box(brls::Axis::COLUMN) {
+        this->setGrow(1.0f);
+        this->setWidthPercentage(100);
+        this->setCornerRadius(shape::cornerLarge);
+        this->setHideHighlight(true);
+    }
+
+    ~VideoView() override { release(); }
+
+    void attach(MpvPlayer* player, DanmakuEngine* danmaku) {
+        player_ = player;
+        danmaku_ = danmaku;
+    }
+
+    /// Called once per frame after Application::frame().
+    void update() {
+        if (player_ == nullptr || drawWidth_ <= 0.0f || drawHeight_ <= 0.0f) return;
+
+        const float scale =
+            brls::Application::windowScale > 0.0f ? brls::Application::windowScale : 1.0f;
+        const PlaybackState state = player_->state();
+        // mpv has nothing to render until a file has been loaded.
+        if (!state.loaded) return;
+        const float aspect = (state.width > 0 && state.height > 0)
+                                 ? static_cast<float>(state.width) / static_cast<float>(state.height)
+                                 : 16.0f / 9.0f;
+        int wantWidth = static_cast<int>(std::lround(drawWidth_ * scale));
+        if (wantWidth < 64) wantWidth = 64;
+        if (wantWidth > 1920) wantWidth = 1920;
+        int wantHeight = static_cast<int>(std::lround(static_cast<float>(wantWidth) / aspect));
+        if (wantHeight < 64) wantHeight = 64;
+        if (wantHeight > 1080) {
+            wantHeight = 1080;
+            wantWidth = static_cast<int>(std::lround(static_cast<float>(wantHeight) * aspect));
+        }
+
+        bool recreated = false;
+        if (wantWidth != textureWidth_ || wantHeight != textureHeight_ || image_ == 0 ||
+            framebuffer_ == 0 || texture_ == 0) {
+            recreate(wantWidth, wantHeight);
+            recreated = true;
+        }
+        if (textureWidth_ <= 0 || framebuffer_ == 0) return;
+        if (!recreated && !player_->hasNewFrame()) return;
+
+        // mpv draws into the texture; save the state the caller relies on.
+        GLint previousFbo = 0;
+        GLint previousViewport[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+        glGetIntegerv(GL_VIEWPORT, previousViewport);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
+        glViewport(0, 0, textureWidth_, textureHeight_);
+        player_->renderToFbo(framebuffer_, textureWidth_, textureHeight_);
+        player_->reportSwap();
+
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+        glViewport(previousViewport[0], previousViewport[1], previousViewport[2],
+                   previousViewport[3]);
+    }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override {
+        (void)style;
+        (void)ctx;
+        drawWidth_ = width;
+        drawHeight_ = height;
+
+        // The black backdrop, visible while the first frame is on its way.
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, width, height, shape::cornerLarge);
+        nvgFillColor(vg, nvgRGBA(0, 0, 0, 255));
+        nvgFill(vg);
+
+        if (image_ != 0 && textureWidth_ > 0 && textureHeight_ > 0) {
+            const float aspect =
+                static_cast<float>(textureWidth_) / static_cast<float>(textureHeight_);
+            float drawW = width;
+            float drawH = width / aspect;
+            if (drawH > height) {
+                drawH = height;
+                drawW = height * aspect;
+            }
+            const float drawX = x + (width - drawW) * 0.5f;
+            const float drawY = y + (height - drawH) * 0.5f;
+            const NVGpaint paint =
+                nvgImagePattern(vg, drawX, drawY, drawW, drawH, 0.0f, image_, 1.0f);
+            nvgBeginPath(vg);
+            nvgRect(vg, drawX, drawY, drawW, drawH);
+            nvgFillPaint(vg, paint);
+            nvgFill(vg);
+        }
+
+        drawDanmaku(vg, x, y, width, height);
+    }
+
+private:
+    MpvPlayer* player_ = nullptr;
+    DanmakuEngine* danmaku_ = nullptr;
+    unsigned int texture_ = 0;
+    unsigned int framebuffer_ = 0;
+    int textureWidth_ = 0;
+    int textureHeight_ = 0;
+    int image_ = 0;
+    float drawWidth_ = 0.0f;
+    float drawHeight_ = 0.0f;
+
+    void release() {
+        NVGcontext* vg = brls::Application::getNVGContext();
+        if (vg != nullptr && image_ != 0) nvgDeleteImage(vg, image_);
+        image_ = 0;
+        if (texture_ != 0) glDeleteTextures(1, &texture_);
+        if (framebuffer_ != 0) glDeleteFramebuffers(1, &framebuffer_);
+        texture_ = 0;
+        framebuffer_ = 0;
+        textureWidth_ = 0;
+        textureHeight_ = 0;
+        player_ = nullptr;
+        danmaku_ = nullptr;
+    }
+
+    void recreate(int width, int height) {
+        NVGcontext* vg = brls::Application::getNVGContext();
+        if (vg == nullptr) return;
+
+        if (image_ != 0) nvgDeleteImage(vg, image_);
+        image_ = 0;
+        if (texture_ != 0) glDeleteTextures(1, &texture_);
+        texture_ = 0;
+        if (framebuffer_ != 0) glDeleteFramebuffers(1, &framebuffer_);
+        framebuffer_ = 0;
+        textureWidth_ = 0;
+        textureHeight_ = 0;
+
+        glGenTextures(1, &texture_);
+        if (texture_ == 0) return;
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        glGenFramebuffers(1, &framebuffer_);
+        if (framebuffer_ == 0) return;
+        GLint previousFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture_, 0);
+        const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+        if (!complete) {
+            Logger::instance().error("player", "video framebuffer incomplete");
+            glDeleteFramebuffers(1, &framebuffer_);
+            framebuffer_ = 0;
+            glDeleteTextures(1, &texture_);
+            texture_ = 0;
+            return;
+        }
+
+        // 1 << 16 is NVG_IMAGE_NODELETE: nanovg must not delete a texture it
+        // does not own.
+        image_ = nvglCreateImageFromHandleGL3(vg, texture_, width, height, 1 << 16);
+        if (image_ == 0) {
+            Logger::instance().error("player", "nanovg image from texture failed");
+            return;
+        }
+        textureWidth_ = width;
+        textureHeight_ = height;
+        Logger::instance().info("player", "video target " + std::to_string(width) + "x" +
+                                             std::to_string(height));
+    }
+
+    void drawDanmaku(NVGcontext* vg, float x, float y, float width, float height) {
+        if (danmaku_ == nullptr || player_ == nullptr || danmaku_->empty()) return;
+        const DanmakuSettings danmakuSettings = danmaku_->settings();
+        if (!danmakuSettings.enabled) return;
+
+        const int fontId = brls::Application::getFont(brls::FONT_REGULAR);
+        auto measure = [vg, fontId](const std::string& text, float fontSize) -> float {
+            float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            nvgFontFaceId(vg, fontId);
+            nvgFontSize(vg, fontSize);
+            nvgTextBounds(vg, 0.0f, 0.0f, text.c_str(), nullptr, bounds);
+            return bounds[2] - bounds[0];
+        };
+
+        const double time = player_->state().time;
+        const std::vector<DanmakuSprite> sprites = danmaku_->layout(time, width, height, measure);
+        if (sprites.empty()) return;
+
+        nvgSave(vg);
+        nvgScissor(vg, x, y, width, height);
+        nvgFontFaceId(vg, fontId);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        for (const DanmakuSprite& sprite : sprites) {
+            if (sprite.entry == nullptr || !sprite.visible) continue;
+            const float alpha = std::min(1.0f, std::max(0.0f, sprite.alpha));
+            if (alpha <= 0.0f) continue;
+            const int rgb = sprite.entry->color;
+            const NVGcolor fill = nvgRGBA(static_cast<unsigned char>((rgb >> 16) & 0xFF),
+                                          static_cast<unsigned char>((rgb >> 8) & 0xFF),
+                                          static_cast<unsigned char>(rgb & 0xFF),
+                                          static_cast<unsigned char>(255.0f * alpha));
+            const float textX = x + sprite.x;
+            const float textY = y + sprite.y;
+            nvgFontSize(vg, danmakuSettings.fontSize);
+            // A thin shadow keeps light text readable over bright scenes.
+            nvgFillColor(vg, nvgRGBA(0, 0, 0, static_cast<unsigned char>(170.0f * alpha)));
+            nvgText(vg, textX + 1.5f, textY + 1.5f, sprite.entry->message.c_str(), nullptr);
+            nvgFillColor(vg, fill);
+            nvgText(vg, textX, textY, sprite.entry->message.c_str(), nullptr);
+        }
+        nvgRestore(vg);
+    }
+};
 
 /// The player screen: video, danmaku, transport bar and episode list.
 class PlayerOverlay : public Overlay {
@@ -44,13 +279,9 @@ public:
           roadName_(roadName) {
         auto* content = this->content();
 
-        // The video surface. The platform layer draws mpv into this view.
-        videoBox = new brls::Box(brls::Axis::COLUMN);
-        videoBox->setGrow(1.0f);
-        videoBox->setWidthPercentage(100);
-        videoBox->setBackgroundColor(nvgColor(Color(0, 0, 0, 1)));
-        videoBox->setCornerRadius(shape::cornerLarge);
-        content->addView(videoBox);
+        // The video surface: mpv's frames and the danmaku are drawn into it.
+        videoView = new VideoView();
+        content->addView(videoView);
 
         statusLabel = new brls::Label();
         statusLabel->setText("正在解析播放地址…");
@@ -121,16 +352,24 @@ public:
         start();
     }
 
-    ~PlayerOverlay() override { alive->store(false); }
+    ~PlayerOverlay() override {
+        alive->store(false);
+        stop();
+    }
 
     void stop() {
+        if (!player_) return;
         // A record is written before the player is torn down, so closing the
         // application mid-episode still keeps the progress.
-        saveHistory();
-        if (player_) {
-            player_->stop();
-            player_.reset();
+        const PlaybackState state = player_->state();
+        saveHistory(state.time, state.duration);
+        if (subscribed) {
+            brls::Application::getRunLoopEvent()->unsubscribe(runLoopSub_);
+            subscribed = false;
         }
+        if (videoView != nullptr) videoView->attach(nullptr, nullptr);
+        player_->stop();
+        player_.reset();
     }
 
 private:
@@ -144,12 +383,14 @@ private:
     std::vector<std::string> roadNames_;
     std::string roadName_;
 
-    brls::Box* videoBox = nullptr;
+    VideoView* videoView = nullptr;
     brls::Label* statusLabel = nullptr;
     brls::Label* timeLabel = nullptr;
     std::unique_ptr<MpvPlayer> player_;
     std::unique_ptr<DanmakuEngine> danmaku_;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    brls::VoidEvent::Subscription runLoopSub_;
+    bool subscribed = false;
     double lastSavedPosition = 0.0;
 
     void start() {
@@ -163,6 +404,18 @@ private:
 
         danmaku_ = std::make_unique<DanmakuEngine>();
         danmaku_->setSettings(DanmakuSettings::fromSettings());
+
+        // The render context has to exist before the first file is loaded.
+        if (!player_->createRenderContext(
+                +[](void*, const char* name) -> void* { return SDL_GL_GetProcAddress(name); },
+                nullptr)) {
+            statusLabel->setText("视频渲染初始化失败");
+        }
+        if (videoView != nullptr) videoView->attach(player_.get(), danmaku_.get());
+        runLoopSub_ = brls::Application::getRunLoopEvent()->subscribe([this]() {
+            if (alive->load() && videoView != nullptr) videoView->update();
+        });
+        subscribed = true;
 
         // The settings the player page owns.
         Settings& settings = Settings::instance();
@@ -357,7 +610,12 @@ private:
 
     void playEpisode(int index) {
         if (index < 0 || index >= static_cast<int>(roadEpisodes_.size())) return;
-        saveHistory();
+        if (player_) {
+            const PlaybackState state = player_->state();
+            saveHistory(state.time, state.duration);
+        } else {
+            saveHistory();
+        }
         episodeIndex_ = index;
         episodeUrl_ = roadEpisodes_[static_cast<size_t>(index)];
         episodeName_ = index < static_cast<int>(roadNames_.size())

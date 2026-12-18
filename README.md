@@ -15,7 +15,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
    - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
-   - 也可以先解压 `AnimeS5-PS5-v1.0.3.zip` 再上传，或用 FTP 传到同一路径
+   - 也可以先解压 `AnimeS5-PS5-v1.0.4.zip` 再上传，或用 FTP 传到同一路径
 2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
 3. 打开即可。首次进入会自动加载默认规则
 

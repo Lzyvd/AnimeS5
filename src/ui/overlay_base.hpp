@@ -24,6 +24,11 @@ public:
     void setTitle(const std::string& title);
     void setCloseCallback(std::function<void()> callback);
 
+    /// Focus lands on the first visible control of the body, or on the overlay
+    /// itself while its content is still loading, so the back action always
+    /// responds even before anything focusable exists.
+    brls::View* getDefaultFocus() override;
+
 private:
     brls::Label* titleLabel = nullptr;
     brls::Box* body = nullptr;

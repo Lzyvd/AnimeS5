@@ -49,7 +49,8 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
                       const std::function<void(const SearchFilter&)>& onApply) {
     if (shell == nullptr) return;
 
-    SearchFilter draft = initial;
+    // Heap-owned: every callback below outlives this function.
+    auto draft = std::make_shared<SearchFilter>(initial);
     auto* overlay = new Overlay("筛选");
     overlay->setCloseCallback([shell]() { shell->popOverlay(); });
 
@@ -69,14 +70,23 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
 
     const std::vector<std::string> sortLabels = {"按热度排序", "按排名排序", "按评分排序", "按匹配排序"};
     const std::vector<std::string> sortValues = {"heat", "rank", "score", "match"};
-    auto* sortRow = new SettingRow("排序", "", [sortLabels, sortValues, &draft]() {
-        pickValue("排序方式", sortLabels, sortValues, draft.sort, [&draft](const std::string& value) {
-            draft.sort = value;
-        });
+    auto* sortRow = new SettingRow("排序", "", []() {});
+    sortRow->registerClickAction([sortRow, sortLabels, sortValues, draft](brls::View*) {
+        pickValue("排序方式", sortLabels, sortValues, draft->sort,
+                  [draft, sortRow, sortLabels, sortValues](const std::string& value) {
+                      draft->sort = value;
+                      const auto it = std::find(sortValues.begin(), sortValues.end(), value);
+                      if (it != sortValues.end()) {
+                          sortRow->setValue(sortLabels[static_cast<size_t>(it - sortValues.begin())]);
+                      }
+                  });
+        return true;
     });
-    sortRow->setValue(sortLabels[static_cast<size_t>(
-        std::max(0, static_cast<int>(std::find(sortValues.begin(), sortValues.end(), draft.sort) -
-                                     sortValues.begin())))]);
+    {
+        const auto it = std::find(sortValues.begin(), sortValues.end(), draft->sort);
+        sortRow->setValue(sortLabels[static_cast<size_t>(
+            it == sortValues.end() ? 0 : (it - sortValues.begin()))]);
+    }
     inner->addView(sortRow);
 
     // 题材标签
@@ -92,19 +102,19 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
     std::vector<bool> tagSelected;
     for (const char* tag : kCommonTags) {
         tagLabels.emplace_back(tag);
-        tagSelected.push_back(std::find(draft.tags.begin(), draft.tags.end(), tag) !=
-                              draft.tags.end());
+        tagSelected.push_back(std::find(draft->tags.begin(), draft->tags.end(), tag) !=
+                              draft->tags.end());
     }
     auto* tagRow = new ChipRow();
     tagRow->setChips(tagLabels, tagSelected);
-    tagRow->setSelectCallback([&draft, tagLabels](int index, bool selected) {
+    tagRow->setSelectCallback([draft, tagLabels](int index, bool selected) {
         if (index < 0 || index >= static_cast<int>(tagLabels.size())) return;
         const std::string tag = tagLabels[static_cast<size_t>(index)];
-        auto it = std::find(draft.tags.begin(), draft.tags.end(), tag);
-        if (selected && it == draft.tags.end()) {
-            draft.tags.push_back(tag);
-        } else if (!selected && it != draft.tags.end()) {
-            draft.tags.erase(it);
+        auto it = std::find(draft->tags.begin(), draft->tags.end(), tag);
+        if (selected && it == draft->tags.end()) {
+            draft->tags.push_back(tag);
+        } else if (!selected && it != draft->tags.end()) {
+            draft->tags.erase(it);
         }
     });
     inner->addView(tagRow);
@@ -116,18 +126,18 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
 
     std::vector<bool> weekdaySelected;
     for (int day = 1; day <= 7; ++day) {
-        weekdaySelected.push_back(std::find(draft.weekdays.begin(), draft.weekdays.end(), day) !=
-                                  draft.weekdays.end());
+        weekdaySelected.push_back(std::find(draft->weekdays.begin(), draft->weekdays.end(), day) !=
+                                  draft->weekdays.end());
     }
     auto* weekdayRow = new ChipRow();
     weekdayRow->setChips({"周一", "周二", "周三", "周四", "周五", "周六", "周日"}, weekdaySelected);
-    weekdayRow->setSelectCallback([&draft](int index, bool selected) {
+    weekdayRow->setSelectCallback([draft](int index, bool selected) {
         const int day = index + 1;
-        auto it = std::find(draft.weekdays.begin(), draft.weekdays.end(), day);
-        if (selected && it == draft.weekdays.end()) {
-            draft.weekdays.push_back(day);
-        } else if (!selected && it != draft.weekdays.end()) {
-            draft.weekdays.erase(it);
+        auto it = std::find(draft->weekdays.begin(), draft->weekdays.end(), day);
+        if (selected && it == draft->weekdays.end()) {
+            draft->weekdays.push_back(day);
+        } else if (!selected && it != draft->weekdays.end()) {
+            draft->weekdays.erase(it);
         }
     });
     inner->addView(weekdayRow);
@@ -148,15 +158,18 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
             seasonLabels.push_back(candidate);
         }
     }
-    auto* seasonRow = new SettingRow("季度", "", [&draft, seasonLabels, seasonValues]() {
-        pickValue("放送季度", seasonLabels, seasonValues, draft.season,
-                  [&draft](const std::string& value) {
-                      draft.season = value;
+    auto* seasonRow = new SettingRow("季度", "", []() {});
+    seasonRow->registerClickAction([seasonRow, draft, seasonLabels, seasonValues](brls::View*) {
+        pickValue("放送季度", seasonLabels, seasonValues, draft->season,
+                  [draft, seasonRow](const std::string& value) {
+                      draft->season = value;
                       // A season and a custom range are mutually exclusive.
-                      draft.hasDateRange = false;
+                      draft->hasDateRange = false;
+                      seasonRow->setValue(value.empty() ? "不限" : value);
                   });
+        return true;
     });
-    seasonRow->setValue(draft.season.empty() ? "不限" : draft.season);
+    seasonRow->setValue(draft->season.empty() ? "不限" : draft->season);
     inner->addView(seasonRow);
 
     // 评分区间
@@ -164,33 +177,39 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
     scoreHeader->setTitle("评分与排名");
     inner->addView(scoreHeader);
 
-    static const double kScoreChoices[] = {0.0, 6.0, 7.0, 8.0, 9.0};
     std::vector<std::string> scoreLabels = {"不限", "6 分以上", "7 分以上", "8 分以上", "9 分以上"};
     std::vector<std::string> scoreValues = {"0", "6", "7", "8", "9"};
-    auto* scoreRow = new SettingRow("最低评分", "", [&draft, scoreLabels, scoreValues]() {
+    auto* scoreRow = new SettingRow("最低评分", "", []() {});
+    scoreRow->registerClickAction([scoreRow, draft, scoreLabels, scoreValues](brls::View*) {
         pickValue("最低评分", scoreLabels, scoreValues,
-                  formatDouble(draft.hasScoreRange ? draft.scoreMin : 0.0, 1),
-                  [&draft](const std::string& value) {
+                  formatDouble(draft->hasScoreRange ? draft->scoreMin : 0.0, 1),
+                  [draft, scoreRow](const std::string& value) {
                       const double minimum = parseDouble(value, 0.0);
                       if (minimum <= 0.0) {
-                          draft.hasScoreRange = false;
-                          draft.scoreMin = 0.0;
-                          draft.scoreMax = 0.0;
+                          draft->hasScoreRange = false;
+                          draft->scoreMin = 0.0;
+                          draft->scoreMax = 0.0;
+                          scoreRow->setValue("不限");
                       } else {
-                          draft.hasScoreRange = true;
-                          draft.scoreMin = minimum;
-                          draft.scoreMax = 10.0;
+                          draft->hasScoreRange = true;
+                          draft->scoreMin = minimum;
+                          draft->scoreMax = 10.0;
+                          scoreRow->setValue(formatDouble(minimum, 1) + " 分以上");
                       }
                   });
+        return true;
     });
-    scoreRow->setValue(draft.hasScoreRange ? formatDouble(draft.scoreMin, 1) + " 分以上" : "不限");
+    scoreRow->setValue(draft->hasScoreRange ? formatDouble(draft->scoreMin, 1) + " 分以上" : "不限");
     inner->addView(scoreRow);
 
     // NSFW
-    auto* nsfwRow = new SettingRow("显示 NSFW 条目", "默认关闭", [&draft]() {
-        draft.nsfw = !draft.nsfw;
+    auto* nsfwRow = new SettingRow("显示 NSFW 条目", "默认关闭", []() {});
+    nsfwRow->registerClickAction([draft, nsfwRow](brls::View*) {
+        draft->nsfw = !draft->nsfw;
+        nsfwRow->setValue(draft->nsfw ? "开启" : "关闭");
+        return true;
     });
-    nsfwRow->setValue(draft.nsfw ? "开启" : "关闭");
+    nsfwRow->setValue(draft->nsfw ? "开启" : "关闭");
     inner->addView(nsfwRow);
 
     // The apply and reset actions.
@@ -203,7 +222,7 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
     applyButton->setText("应用筛选");
     applyButton->setMarginRight(space::md);
     applyButton->registerClickAction([shell, onApply, draft](brls::View*) {
-        onApply(draft);
+        onApply(*draft);
         shell->popOverlay();
         return true;
     });
@@ -543,16 +562,25 @@ public:
         episodeArea->setWidthPercentage(100);
         episodesBox->addView(episodeArea);
 
-        auto renderRoad = [this, plugin, &result, episodeArea](int index) {
+        // The callback outlives renderChapters, so it owns a copy of the roads
+        // instead of referencing the result parameter.
+        auto roads = std::make_shared<std::vector<Road>>(result.roads);
+        auto renderRoad = [this, plugin, roads, episodeArea](int index) {
             episodeArea->clearViews();
-            if (index < 0 || index >= static_cast<int>(result.roads.size())) return;
-            const Road& road = result.roads[static_cast<size_t>(index)];
+            if (index < 0 || index >= static_cast<int>(roads->size())) return;
+            const Road& road = (*roads)[static_cast<size_t>(index)];
 
             auto* scroller = new brls::ScrollingFrame();
             scroller->setGrow(1.0f);
             scroller->setWidthPercentage(100);
-            auto* grid = new brls::Box(brls::Axis::ROW);
-            grid->setWidthPercentage(100);
+
+            // A malformed rule can publish fewer names than URLs; give the
+            // unnamed episodes a numbered label instead of reading past the end.
+            std::vector<std::string> allNames = road.identifier;
+            allNames.resize(road.data.size());
+            for (size_t k = road.identifier.size(); k < allNames.size(); ++k) {
+                allNames[k] = "第" + std::to_string(k + 1) + "集";
+            }
 
             // The episodes wrap into rows of six.
             auto* column = new brls::Box(brls::Axis::COLUMN);
@@ -566,16 +594,15 @@ public:
                 }
                 auto* button = new brls::Button();
                 button->setStyle(&brls::BUTTONSTYLE_BORDERED);
-                button->setText(utf8Truncate(road.identifier[i], 10));
+                button->setText(utf8Truncate(allNames[i], 10));
                 button->setMarginRight(space::xs);
                 button->setMarginBottom(space::xs);
                 button->setWidth(150.0f);
 
                 const std::string url = road.data[i];
-                const std::string name = road.identifier[i];
+                const std::string name = allNames[i];
                 const int episodeIndex = static_cast<int>(i);
                 const std::vector<std::string> allUrls = road.data;
-                const std::vector<std::string> allNames = road.identifier;
                 const std::string roadName = road.name;
                 button->registerClickAction([this, plugin, url, name, episodeIndex, allUrls,
                                              allNames, roadName](brls::View*) {

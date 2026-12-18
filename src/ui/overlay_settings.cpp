@@ -77,11 +77,25 @@ private:
     Shell* shell_ = nullptr;
     brls::Box* listBox = nullptr;
     std::vector<Plugin> rules;
+    std::vector<brls::View*> rowViews;
     int focusedIndex = 0;
+    int pendingFocus = -1;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
+    /// The index of the row the focus is actually on, not the last one clicked.
+    int focusRowIndex() const {
+        for (brls::View* view = brls::Application::getCurrentFocus(); view != nullptr;
+             view = view->getParent()) {
+            for (size_t i = 0; i < rowViews.size(); ++i) {
+                if (rowViews[i] == view) return static_cast<int>(i);
+            }
+        }
+        return focusedIndex;
+    }
 
     void render() {
         listBox->clearViews();
+        rowViews.clear();
         rules = PluginRepository::instance().all();
 
         if (rules.empty()) {
@@ -146,29 +160,43 @@ private:
                 }
                 return true;
             });
-            row->onFocusGained();
+            rowViews.push_back(row);
             list->addView(row);
         }
 
         scroller->setContentView(list);
         listBox->addView(scroller);
+
+        // Rebuilding the rows destroyed the previously focused one; put the
+        // focus back on the row the action applied to.
+        if (pendingFocus >= 0 && !rowViews.empty()) {
+            const int index = std::min(pendingFocus, static_cast<int>(rowViews.size()) - 1);
+            pendingFocus = -1;
+            brls::Application::giveFocus(rowViews[static_cast<size_t>(index)]);
+        }
     }
 
     void toggleFocused() {
-        if (focusedIndex < 0 || focusedIndex >= static_cast<int>(rules.size())) return;
-        const std::string name = rules[static_cast<size_t>(focusedIndex)].name;
+        const int index = focusRowIndex();
+        if (index < 0 || index >= static_cast<int>(rules.size())) return;
+        focusedIndex = index;
+        const std::string name = rules[static_cast<size_t>(index)].name;
         const bool enabled = PluginRepository::instance().isEnabled(name);
         PluginRepository::instance().setEnabled(name, !enabled);
+        pendingFocus = index;
         render();
     }
 
     void removeFocused() {
-        if (focusedIndex < 0 || focusedIndex >= static_cast<int>(rules.size())) return;
-        const std::string name = rules[static_cast<size_t>(focusedIndex)].name;
+        const int index = focusRowIndex();
+        if (index < 0 || index >= static_cast<int>(rules.size())) return;
+        focusedIndex = index;
+        const std::string name = rules[static_cast<size_t>(index)].name;
         auto* dialog = new brls::Dialog("删除规则「" + name + "」？");
-        dialog->addButton("删除", [this, name]() {
+        dialog->addButton("删除", [this, name, index]() {
             PluginRepository::instance().remove(name);
             focusedIndex = 0;
+            pendingFocus = index;
             render();
         });
         dialog->addButton("取消", []() {});
@@ -239,8 +267,10 @@ void openRuleManagerOverlay(Shell* shell) {
 void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
     if (shell == nullptr) return;
 
-    Plugin draft = plugin != nullptr ? *plugin : Plugin::fromTemplate();
-    auto* overlay = new Overlay(draft.name.empty() ? "新建规则" : "编辑规则");
+    // Shared ownership: the field rows and the save button all capture it and
+    // outlive this function.
+    auto draft = std::make_shared<Plugin>(plugin != nullptr ? *plugin : Plugin::fromTemplate());
+    auto* overlay = new Overlay(draft->name.empty() ? "新建规则" : "编辑规则");
     overlay->setCloseCallback([shell]() { shell->popOverlay(); });
 
     auto* content = overlay->content();
@@ -259,17 +289,17 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
         std::string* value;
     };
     std::vector<Field> fields = {
-        {"规则名称", "必填", &draft.name},
-        {"版本", "例如 1.0", &draft.version},
-        {"基础地址", "例如 https://example.com/", &draft.baseUrl},
-        {"搜索地址", "使用 @keyword 作为关键词占位符", &draft.searchURL},
-        {"搜索结果列表 XPath", "例如 //div[@class='item']", &draft.searchList},
-        {"条目名称 XPath", "相对于列表节点", &draft.searchName},
-        {"条目链接 XPath", "相对于列表节点", &draft.searchResult},
-        {"播放线路列表 XPath", "例如 //ul[@class='road']", &draft.chapterRoads},
-        {"剧集列表 XPath", "相对于线路节点", &draft.chapterResult},
-        {"User-Agent", "留空使用默认值", &draft.userAgent},
-        {"Referer", "留空使用基础地址", &draft.referer},
+        {"规则名称", "必填", &draft->name},
+        {"版本", "例如 1.0", &draft->version},
+        {"基础地址", "例如 https://example.com/", &draft->baseUrl},
+        {"搜索地址", "使用 @keyword 作为关键词占位符", &draft->searchURL},
+        {"搜索结果列表 XPath", "例如 //div[@class='item']", &draft->searchList},
+        {"条目名称 XPath", "相对于列表节点", &draft->searchName},
+        {"条目链接 XPath", "相对于列表节点", &draft->searchResult},
+        {"播放线路列表 XPath", "例如 //ul[@class='road']", &draft->chapterRoads},
+        {"剧集列表 XPath", "相对于线路节点", &draft->chapterResult},
+        {"User-Agent", "留空使用默认值", &draft->userAgent},
+        {"Referer", "留空使用基础地址", &draft->referer},
     };
 
     for (auto& field : fields) {
@@ -286,7 +316,7 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
     }
 
     // The boolean switches.
-    auto addToggle = [form, &draft](const std::string& label, const std::string& hint, bool* value) {
+    auto addToggle = [form](const std::string& label, const std::string& hint, bool* value) {
         auto* row = new SettingRow(label, hint, []() {});
         row->setValue(*value ? "开启" : "关闭");
         row->registerClickAction([row, value](brls::View*) {
@@ -296,9 +326,9 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
         });
         form->addView(row);
     };
-    addToggle("POST 搜索", "把查询作为表单提交", &draft.usePost);
-    addToggle("多播放线路", "站点提供多条线路", &draft.muliSources);
-    addToggle("广告拦截", "过滤片头广告", &draft.adBlocker);
+    addToggle("POST 搜索", "把查询作为表单提交", &draft->usePost);
+    addToggle("多播放线路", "站点提供多条线路", &draft->muliSources);
+    addToggle("广告拦截", "过滤片头广告", &draft->adBlocker);
 
     // Save.
     auto* actions = new brls::Box(brls::Axis::ROW);
@@ -308,12 +338,12 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
     save->setText("保存");
     save->setMarginRight(space::md);
     save->registerClickAction([shell, overlay, draft](brls::View*) {
-        const std::vector<std::string> problems = draft.validate();
+        const std::vector<std::string> problems = draft->validate();
         if (!problems.empty()) {
             brls::Application::notify("无法保存：" + problems.front());
             return true;
         }
-        if (PluginRepository::instance().save(draft)) {
+        if (PluginRepository::instance().save(*draft)) {
             brls::Application::notify("规则已保存");
             shell->popOverlay();
             shell->popOverlay();  // the editor sits above the manager
@@ -735,7 +765,7 @@ private:
             list->addView(name);
 
             auto* version = new brls::Label();
-            version->setText("版本 1.0.3");
+            version->setText("版本 1.0.4");
             version->setFontSize(type::titleMedium);
             version->setTextColor(nvgColor(currentScheme().onSurface));
             version->setMarginTop(space::xs);

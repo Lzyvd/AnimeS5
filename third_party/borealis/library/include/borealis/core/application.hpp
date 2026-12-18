@@ -282,6 +282,9 @@ class Application
     static Event<bool>* getWindowFocusChangedEvent();
 
     static View* getCurrentFocus();
+    /// Clears the focus pointer when it still points at a view being destroyed.
+    /// No callbacks run: the view is already half torn down.
+    static void forgetFocus(View* view);
 
     static std::string getTitle();
 

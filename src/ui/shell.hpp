@@ -85,6 +85,7 @@ public:
     void setActivateCallback(std::function<void(int)> callback);
 
     static brls::View* create();
+    MenuTab* selectedTab() const;
 
 private:
     std::vector<MenuTab*> tabs;
@@ -202,6 +203,11 @@ public:
     void pushOverlay(brls::View* view);
     void popOverlay();
 
+    /// Gives focus to the topmost overlay, the current page or the current
+    /// menu tab, in that order. Called when the focused view disappeared.
+    void focusDefault();
+    brls::View* getDefaultFocus() override;
+
     static brls::View* create();
 
 private:
@@ -209,6 +215,7 @@ private:
     brls::Box* contentArea = nullptr;
     HintBar* hintBar = nullptr;
     std::vector<brls::View*> pages;
+    std::vector<brls::View*> overlays;
     Page current = Page::Recommend;
 
     void buildPages();
@@ -227,6 +234,9 @@ public:
     virtual void onShow() {}
     /// Called when the page is hidden.
     virtual void onHide() {}
+    /// Handles the page-level Y/X actions when the focus is not inside a
+    /// control that uses them. Returns true when the button was consumed.
+    virtual bool onPageButton(int button) { (void)button; return false; }
     /// The title shown in the menu bar when this page is active.
     virtual std::string title() const { return ""; }
     /// True once `build()` has run.

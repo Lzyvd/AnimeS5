@@ -763,6 +763,12 @@ View* Application::getCurrentFocus()
     return Application::currentFocus;
 }
 
+void Application::forgetFocus(View* view)
+{
+    if (Application::currentFocus == view)
+        Application::currentFocus = nullptr;
+}
+
 void Application::setAutomaticDeactivation(bool value)
 {
     Application::deactivatedBehavior = value;

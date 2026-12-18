@@ -14,6 +14,23 @@ namespace animes5 {
 
 NVGcolor nvgColor(const Color& color) { return nvgRGBAf(color.r, color.g, color.b, color.a); }
 
+namespace {
+
+/// The first focusable view that is actually visible in the subtree.
+brls::View* firstFocusable(brls::View* view) {
+    if (view == nullptr) return nullptr;
+    if (view->getVisibility() != brls::Visibility::VISIBLE) return nullptr;
+    if (view->isFocusable()) return view;
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (auto* child : box->getChildren()) {
+            if (auto* found = firstFocusable(child)) return found;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
     this->setWidthPercentage(100);
     this->setHeightPercentage(100);
@@ -40,13 +57,25 @@ Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
     this->addView(body);
 
     auto* hints = new HintBar();
-    hints->setHints({{brls::BUTTON_B, "返回"}});
+    hints->setHints({{brls::BUTTON_A, "确认"}, {brls::BUTTON_B, "返回"}});
     this->addView(hints);
 
     this->registerAction("返回", brls::BUTTON_B, [this](brls::View*) {
         if (onClose) onClose();
         return true;
     });
+
+    this->setFocusable(true);
+    this->setHideHighlight(true);
+}
+
+brls::View* Overlay::getDefaultFocus() {
+    for (auto* child : body->getChildren()) {
+        if (auto* found = firstFocusable(child)) return found;
+    }
+    // Nothing focusable yet: keep the focus on the overlay so B still closes it
+    // instead of leaking input to the page underneath.
+    return this;
 }
 
 void Overlay::setTitle(const std::string& title) { titleLabel->setText(title); }

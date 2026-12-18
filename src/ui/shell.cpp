@@ -26,6 +26,27 @@ std::string buttonGlyph(int button) {
     return brls::Hint::getKeyIcon(static_cast<brls::ControllerButton>(button));
 }
 
+/// The first focusable view that is actually visible in the subtree.
+brls::View* firstFocusable(brls::View* view) {
+    if (view == nullptr) return nullptr;
+    if (view->getVisibility() != brls::Visibility::VISIBLE) return nullptr;
+    if (view->isFocusable()) return view;
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (auto* child : box->getChildren()) {
+            if (auto* found = firstFocusable(child)) return found;
+        }
+    }
+    return nullptr;
+}
+
+/// True when neither the view nor any of its parents is hidden.
+bool isEffectivelyVisible(brls::View* view) {
+    for (brls::View* current = view; current != nullptr; current = current->getParent()) {
+        if (current->getVisibility() != brls::Visibility::VISIBLE) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ pages ---
@@ -173,8 +194,8 @@ brls::View* MenuBar::create() { return new MenuBar(); }
 
 void MenuBar::setTabs(const std::vector<std::string>& titles, int selected) {
     for (auto* tab : tabs) {
+        // Deferred: a tab could still be the focused view while the bar is rebuilt.
         this->removeView(tab);
-        delete tab;
     }
     tabs.clear();
 
@@ -197,6 +218,11 @@ void MenuBar::setSelected(int index) {
     if (index < 0 || index >= static_cast<int>(tabs.size())) return;
     selectedIndex = index;
     for (size_t i = 0; i < tabs.size(); ++i) tabs[i]->setSelected(static_cast<int>(i) == index);
+}
+
+MenuTab* MenuBar::selectedTab() const {
+    if (selectedIndex < 0 || selectedIndex >= static_cast<int>(tabs.size())) return nullptr;
+    return tabs[static_cast<size_t>(selectedIndex)];
 }
 
 void MenuBar::setActivateCallback(std::function<void(int)> callback) { onActivate = std::move(callback); }
@@ -418,7 +444,6 @@ void ChipRow::setChips(const std::vector<std::string>& labels,
                        const std::vector<bool>& selected) {
     for (auto* chip : chips) {
         this->removeView(chip);
-        delete chip;
     }
     chips.clear();
     chipLabels.clear();
@@ -538,6 +563,22 @@ void Shell::initialize() {
         showPage(static_cast<Page>(index));
         return true;
     });
+
+    // Y and X belong to the page; dispatching here keeps the hints working
+    // even while the focus sits on the top menu bar.
+    auto dispatch = [this](int button) {
+        if (!overlays.empty()) return false;
+        const int index = static_cast<int>(current);
+        if (index < 0 || index >= static_cast<int>(pages.size())) return false;
+        auto* page = dynamic_cast<ShellPage*>(pages[static_cast<size_t>(index)]);
+        return page != nullptr && page->onPageButton(button);
+    };
+    this->registerAction("页面操作", brls::BUTTON_Y, [dispatch](brls::View*) {
+        return dispatch(brls::BUTTON_Y);
+    });
+    this->registerAction("页面操作", brls::BUTTON_X, [dispatch](brls::View*) {
+        return dispatch(brls::BUTTON_X);
+    });
 }
 
 void Shell::buildPages() {
@@ -575,6 +616,11 @@ void Shell::showPage(Page page) {
         setHints(shellPage->hints());
     }
 
+    // If the focused view belonged to the page that just became hidden, move
+    // the focus into the new page instead of leaving it on an invisible card.
+    brls::View* focus = brls::Application::getCurrentFocus();
+    if (focus != nullptr && !isEffectivelyVisible(focus)) focusDefault();
+
     Logger::instance().debug("shell", std::string("page: ") + pageTitle(page));
 }
 
@@ -584,17 +630,74 @@ void Shell::setHints(const std::vector<ButtonHint>& hints) { hintBar->setHints(h
 
 void Shell::pushOverlay(brls::View* view) {
     if (view == nullptr) return;
-    this->addView(view);
+    // Absolutely positioned so it covers the whole shell instead of becoming
+    // a fourth column child laid out below the hint bar.
+    view->setPositionType(brls::PositionType::ABSOLUTE);
+    view->setPositionTop(0);
+    view->setPositionLeft(0);
     view->setWidthPercentage(100);
     view->setHeightPercentage(100);
+    this->addView(view);
+    overlays.push_back(view);
+    // The overlay takes the input; otherwise buttons would still reach the
+    // page behind it.
+    brls::Application::giveFocus(view);
 }
 
 void Shell::popOverlay() {
-    // The overlay is always the last child above the hint bar.
-    if (this->getChildren().size() <= 3) return;
-    brls::View* top = this->getChildren().back();
+    if (overlays.empty()) return;
+    brls::View* top = overlays.back();
+    overlays.pop_back();
+
+    bool focusInside = false;
+    for (brls::View* view = brls::Application::getCurrentFocus(); view != nullptr;
+         view = view->getParent()) {
+        if (view == top) {
+            focusInside = true;
+            break;
+        }
+    }
+
+    // removeView queues the deletion for the end of the frame: the view may
+    // still be the one running the action that asked for the close.
     this->removeView(top);
-    delete top;
+    if (focusInside || brls::Application::getCurrentFocus() == nullptr) focusDefault();
+}
+
+brls::View* Shell::getDefaultFocus() {
+    const int index = static_cast<int>(current);
+    if (index >= 0 && index < static_cast<int>(pages.size())) {
+        if (auto* target = firstFocusable(pages[static_cast<size_t>(index)])) return target;
+    }
+    if (menuBar != nullptr) {
+        if (auto* tab = menuBar->selectedTab()) return tab;
+    }
+    return brls::Box::getDefaultFocus();
+}
+
+void Shell::focusDefault() {
+    if (!overlays.empty()) {
+        if (auto* target = overlays.back()->getDefaultFocus()) {
+            brls::Application::giveFocus(target);
+            return;
+        }
+    }
+
+    const int index = static_cast<int>(current);
+    if (index >= 0 && index < static_cast<int>(pages.size())) {
+        if (auto* target = firstFocusable(pages[static_cast<size_t>(index)])) {
+            brls::Application::giveFocus(target);
+            return;
+        }
+    }
+
+    if (menuBar != nullptr) {
+        if (auto* tab = menuBar->selectedTab()) {
+            brls::Application::giveFocus(tab);
+            return;
+        }
+        if (auto* target = firstFocusable(menuBar)) brls::Application::giveFocus(target);
+    }
 }
 
 }  // namespace animes5

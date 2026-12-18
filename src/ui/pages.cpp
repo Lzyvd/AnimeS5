@@ -36,8 +36,9 @@ public:
 
     void clear() {
         for (auto* row : rows) {
+            // Deferred: removeView queues the row through the frame's deletion
+            // pool, which is safe even if a card inside was focused.
             this->removeView(row);
-            delete row;
         }
         rows.clear();
         current = nullptr;
@@ -135,6 +136,17 @@ public:
         this->addView(body);
 
         load();
+    }
+
+    bool onPageButton(int button) override {
+        if (button == brls::BUTTON_Y) {
+            if (loading) return true;
+            items.clear();
+            offset = 0;
+            load();
+            return true;
+        }
+        return false;
     }
 
     std::vector<ButtonHint> hints() const override {
@@ -285,6 +297,25 @@ public:
         showInitial();
     }
 
+    bool onPageButton(int button) override {
+        if (button == brls::BUTTON_Y) {
+            openFilterDialog();
+            return true;
+        }
+        if (button == brls::BUTTON_X) {
+            filter = SearchFilter();
+            keywordLabel->setText("输入关键词搜索");
+            keywordLabel->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+            summaryLabel->setVisibility(brls::Visibility::GONE);
+            items.clear();
+            loading = false;
+            ++searchGeneration;
+            showInitial();
+            return true;
+        }
+        return false;
+    }
+
     std::vector<ButtonHint> hints() const override {
         return {{brls::BUTTON_A, "输入关键词"}, {brls::BUTTON_Y, "筛选"},
                 {brls::BUTTON_X, "清空"}};
@@ -302,6 +333,7 @@ private:
     std::vector<BangumiItem> items;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     bool loading = false;
+    unsigned long long searchGeneration = 0;
 
     void showInitial() {
         body->clearViews();
@@ -341,12 +373,15 @@ private:
         body->addView(makeLoading());
 
         const SearchFilter current = filter;
+        const unsigned long long generation = ++searchGeneration;
         auto aliveFlag = alive;
         ThreadPool::instance().postThen<BangumiSearchPage>(
             [current]() { return BangumiApi::instance().search(current, 20, 0); },
-            [this, aliveFlag](BangumiSearchPage page) {
-                brls::sync([this, aliveFlag, page = std::move(page)]() {
+            [this, aliveFlag, generation](BangumiSearchPage page) {
+                brls::sync([this, aliveFlag, generation, page = std::move(page)]() {
                     if (!aliveFlag->load()) return;
+                    // A cleared or newer search makes this answer stale.
+                    if (generation != searchGeneration) return;
                     loading = false;
                     items = page.items;
                     render();
@@ -407,7 +442,24 @@ public:
         weekdayRow->setSelected(0, false);
         weekdayRow->setSelected(selectedDay, true);
 
+        this->registerAction("上一天", brls::BUTTON_LB, [this](brls::View*) {
+            selectWeekday((selectedDay + 6) % 7);
+            return true;
+        });
+        this->registerAction("下一天", brls::BUTTON_RB, [this](brls::View*) {
+            selectWeekday((selectedDay + 1) % 7);
+            return true;
+        });
+
         load();
+    }
+
+    bool onPageButton(int button) override {
+        if (button == brls::BUTTON_X) {
+            openSeasonPicker();
+            return true;
+        }
+        return false;
     }
 
     std::vector<ButtonHint> hints() const override {
@@ -527,8 +579,17 @@ public:
             body->setGrow(1.0f);
             body->setWidthPercentage(100);
             this->addView(body);
+
         }
         render();
+    }
+
+    bool onPageButton(int button) override {
+        if (button == brls::BUTTON_Y) {
+            sync();
+            return true;
+        }
+        return false;
     }
 
     std::vector<ButtonHint> hints() const override {

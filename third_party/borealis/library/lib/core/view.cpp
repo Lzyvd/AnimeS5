@@ -1547,9 +1547,10 @@ View::~View()
         }
     }
 
-    // Focus sanity check
-    if (Application::getCurrentFocus() == this)
-        Application::giveFocus(nullptr);
+    // Focus sanity check: a destroyed view must not stay referenced. The
+    // previous call to giveFocus(nullptr) did nothing because giveFocus only
+    // assigns a non-null target, which left a dangling pointer behind.
+    Application::forgetFocus(this);
 
     Application::tryDeinitFirstResponder(this);
     for (GestureRecognizer* recognizer : this->gestureRecognizers)
