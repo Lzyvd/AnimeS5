@@ -32,6 +32,7 @@ namespace fs = std::experimental::filesystem;
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 #ifndef BRLS_I18N_PREFIX
 #define BRLS_I18N_PREFIX ""
@@ -77,18 +78,39 @@ static void loadLocale(std::string locale, nlohmann::json* target)
         return;
     }
 
-    // Iterate over all JSON files in the directory
-    for (const fs::directory_entry& entry : fs::directory_iterator(localePath))
+    // Some consoles deny directory enumeration inside a title's read-only
+    // resources ("Operation not permitted") even though individual files can
+    // still be opened. Listing is therefore best-effort: when it fails the
+    // translation files shipped with the application are probed by name.
+    std::vector<std::string> names;
+    try
     {
-        if (fs::is_directory(entry))
+        for (const fs::directory_entry& entry : fs::directory_iterator(localePath))
+        {
+            if (fs::is_directory(entry))
+                continue;
+
+            std::string name = entry.path().filename().string();
+
+            if (!endsWith(name, ".json"))
+                continue;
+
+            names.push_back(name);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        Logger::warning("Cannot list locale directory {}: {} - probing the bundled files", localePath, e.what());
+        names = {"hints.json", "cells.json", "applet_frame.json", "sidebar.json", "tab_frame.json", "wiliwili.json"};
+    }
+
+    for (const std::string& name : names)
+    {
+        std::string path = localePath + "/" + name;
+
+        std::error_code existsError;
+        if (!fs::exists(path, existsError))
             continue;
-
-        std::string name = entry.path().filename().string();
-
-        if (!endsWith(name, ".json"))
-            continue;
-
-        std::string path = entry.path().string();
 
         nlohmann::json strings;
 
@@ -102,6 +124,7 @@ static void loadLocale(std::string locale, nlohmann::json* target)
         catch (const std::exception& e)
         {
             Logger::error("Error while loading \"{}\": {}", path, e.what());
+            continue;
         }
 
         jsonStream.close();

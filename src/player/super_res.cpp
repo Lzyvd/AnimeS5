@@ -2,6 +2,7 @@
 #include "super_res.hpp"
 
 #include <algorithm>
+#include <vector>
 
 #include "../core/logger.hpp"
 #include "../core/store.hpp"
@@ -71,8 +72,23 @@ std::string prepareShaderDirectory() {
     if (!fsutil::ensureDirectory(target)) return "";
 
     // The title folder is read-only, so the shaders are copied out once and
-    // only when they changed.
-    for (const auto& name : fsutil::listDirectory(source)) {
+    // only when they changed. A console may deny directory enumeration on the
+    // title's resources, so the shipped files are listed explicitly when the
+    // directory cannot be read.
+    std::vector<std::string> names = fsutil::listDirectory(source);
+    if (names.empty()) {
+        names = {"Anime4K_Clamp_Highlights.glsl",
+                 "Anime4K_Restore_CNN_M_Compute.glsl",
+                 "Anime4K_Restore_CNN_M_Compute_Mobile.glsl",
+                 "Anime4K_Restore_CNN_M.glsl",
+                 "Anime4K_Restore_CNN_S_Compute.glsl",
+                 "Anime4K_Restore_CNN_S_Compute_Mobile.glsl",
+                 "Anime4K_Restore_CNN_S.glsl",
+                 "Anime4K_Restore_CNN_VL_Compute.glsl",
+                 "Anime4K_Restore_CNN_VL_Compute_Mobile.glsl",
+                 "Anime4K_Restore_CNN_VL.glsl"};
+    }
+    for (const auto& name : names) {
         if (!endsWith(name, ".glsl")) continue;
         const std::string from = source + "/" + name;
         const std::string to = target + "/" + name;

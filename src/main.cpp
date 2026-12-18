@@ -1,7 +1,9 @@
 // AnimeS5 - entry point.
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 
 #include <borealis.hpp>
 
@@ -19,12 +21,24 @@
 #ifdef PS5
 // The console unloads a title through its system service.
 extern "C" int sceSystemServiceLoadExec(const char* path, const char* argv[]);
+// Progress breadcrumb the native title's crash report reads back. Weak: the
+// payload build has no title shim linked in.
+extern "C" void wiliwili_mark(const char* stage) __attribute__((weak));
 // Microsecond sleep, used by the loop that keeps the process alive when the
 // application cannot start, so the log stays readable.
 extern "C" int sceKernelUsleep(unsigned microseconds);
 #endif
 
 namespace {
+
+/// Records how far start-up got, for the crash report shown on the console.
+void markStage(const char* stage) {
+#ifdef PS5
+    if (wiliwili_mark != nullptr) wiliwili_mark(stage);
+#else
+    (void)stage;
+#endif
+}
 
 /// Applies the network settings the user chose, so every request from the
 /// first frame onwards already honours them.
@@ -49,6 +63,7 @@ void applyNetworkSettings() {
 
 int main(int argc, char* argv[]) {
     using namespace animes5;
+    markStage("animes5: main");
 
 #ifdef PS5
     // A broken pipe on a socket must not kill the process.
@@ -61,7 +76,15 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // The data directory has to exist before anything writes to it.
+    // The data directory has to exist before anything writes to it. On the
+    // console /data can be unavailable inside a title sandbox; the title's
+    // private /download0 area is the fallback the launcher itself uses.
+    if (!fsutil::ensureDirectory(paths::dataRoot())) {
+        const std::string fallback = "/download0/AnimeS5";
+        if (fsutil::ensureDirectory(fallback)) {
+            paths::setDataRoot(fallback);
+        }
+    }
     fsutil::ensureDirectory(paths::dataRoot());
     fsutil::ensureDirectory(paths::cacheDirectory());
     fsutil::ensureDirectory(paths::imageCacheDirectory());
@@ -71,6 +94,23 @@ int main(int argc, char* argv[]) {
     Logger::instance().setFile(paths::logFile());
     Logger::instance().setLevel(LogLevel::Info);
     Logger::instance().info("app", "AnimeS5 starting");
+    markStage("animes5: logger");
+
+    // An exception that escapes is reported into the log before the process
+    // aborts; on the console an abort leaves no other trace.
+    std::set_terminate([]() {
+        try {
+            std::exception_ptr current = std::current_exception();
+            if (current) std::rethrow_exception(current);
+            animes5::Logger::instance().error("app", "terminate: no active exception");
+        } catch (const std::exception& error) {
+            animes5::Logger::instance().error("app", std::string("terminate: ") + error.what());
+        } catch (...) {
+            animes5::Logger::instance().error("app", "terminate: unknown exception");
+        }
+        animes5::Logger::instance().flush();
+        std::abort();
+    });
 
     Settings::instance().load();
     Logger::instance().info("app", "settings loaded");
@@ -93,6 +133,7 @@ int main(int argc, char* argv[]) {
     // The workers the network and parsing work runs on.
     ThreadPool::instance().start(6);
 
+    markStage("animes5: app init");
     if (!brls::Application::init()) {
         Logger::instance().error("app", "borealis init failed");
 #ifdef PS5
@@ -105,8 +146,10 @@ int main(int argc, char* argv[]) {
 #endif
     }
 
+    markStage("animes5: inited");
     brls::Application::createWindow("AnimeS5");
     Logger::instance().info("app", "window created");
+    markStage("animes5: window");
 
     refreshTheme();
 
@@ -123,6 +166,7 @@ int main(int argc, char* argv[]) {
 
     brls::Application::pushActivity(activity);
     Logger::instance().info("app", "entering main loop");
+    markStage("animes5: loop");
 
     while (brls::Application::mainLoop()) {
     }

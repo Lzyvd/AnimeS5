@@ -57,6 +57,11 @@ void Logger::setFile(const std::string& path) {
     if (path.empty()) return;
     impl_->file = std::fopen(path.c_str(), "a");
     // A log that cannot be opened is not fatal: the ring buffer still works.
+    // The failure is printed to stderr so the console's own log shows why.
+    if (impl_->file == nullptr) {
+        std::fprintf(stderr, "[AnimeS5] cannot open log file: %s\n", path.c_str());
+        std::fflush(stderr);
+    }
 }
 
 void Logger::flush() {
@@ -95,9 +100,9 @@ void Logger::log(LogLevel level, const std::string& tag, const std::string& mess
     if (impl_->file != nullptr) {
         const std::string line = format(entry) + "\n";
         std::fwrite(line.data(), 1, line.size(), impl_->file);
-        // Errors are flushed immediately: they are the ones we need when the
-        // application dies right after.
-        if (level >= LogLevel::Error) std::fflush(impl_->file);
+        // Every line is flushed: on the console a crash aborts the process
+        // without running the usual cleanup, and buffered lines would be lost.
+        std::fflush(impl_->file);
     }
 }
 
