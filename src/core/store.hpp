@@ -29,7 +29,7 @@ constexpr const char* kStartPage = "start_page";
 constexpr const char* kDefaultStartPage = "recommend";
 
 constexpr const char* kBangumiAcceleration = "bangumi_acceleration";  // "direct" | "mirror"
-constexpr const char* kRulesMirror = "rules_mirror";                  // "github" | "ghproxy" | "ghfast" | "gitcode"
+constexpr const char* kRulesMirror = "rules_mirror";                  // "github" | "jsdelivr" | "fastly" | "ghproxy" | "ghfast" | "gitcode"
 constexpr const char* kImageAcceleration = "image_acceleration";      // "direct" | "mirror"
 constexpr const char* kRulesRepository = "rules_repository";          // custom repo URL, "" = official
 

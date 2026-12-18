@@ -14,6 +14,7 @@
 #include "../core/logger.hpp"
 #include "../core/store.hpp"
 #include "../core/util.hpp"
+#include "overlays.hpp"
 #include "pages.hpp"
 
 namespace animes5 {
@@ -26,17 +27,29 @@ std::string buttonGlyph(int button) {
     return brls::Hint::getKeyIcon(static_cast<brls::ControllerButton>(button));
 }
 
-/// The first focusable view that is actually visible in the subtree.
+/// The first focusable view that is actually visible in the subtree. A
+/// container with focusable children (a scrolling frame, for example) yields
+/// to its content instead of swallowing the focus itself.
 brls::View* firstFocusable(brls::View* view) {
     if (view == nullptr) return nullptr;
     if (view->getVisibility() != brls::Visibility::VISIBLE) return nullptr;
-    if (view->isFocusable()) return view;
     if (auto* box = dynamic_cast<brls::Box*>(view)) {
         for (auto* child : box->getChildren()) {
             if (auto* found = firstFocusable(child)) return found;
         }
     }
+    if (view->isFocusable()) return view;
     return nullptr;
+}
+
+/// Collects every focusable view in the subtree, so an overlay can disable
+/// the page underneath and restore exactly the same set when it closes.
+void collectFocusable(brls::View* view, std::vector<brls::View*>& out) {
+    if (view == nullptr) return;
+    if (view->isFocusable()) out.push_back(view);
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (auto* child : box->getChildren()) collectFocusable(child, out);
+    }
 }
 
 /// True when neither the view nor any of its parents is hidden.
@@ -637,6 +650,18 @@ void Shell::pushOverlay(brls::View* view) {
     view->setPositionLeft(0);
     view->setWidthPercentage(100);
     view->setHeightPercentage(100);
+
+    // The page, menu and hints stay in the same tree, so the directional
+    // navigation would happily walk onto them while an overlay is open. Make
+    // them unfocusable for as long as any overlay is up; the original set is
+    // remembered so closing restores exactly the same controls.
+    if (overlays.empty()) {
+        collectFocusable(menuBar, disabledUnderlying);
+        collectFocusable(contentArea, disabledUnderlying);
+        collectFocusable(hintBar, disabledUnderlying);
+        for (auto* target : disabledUnderlying) target->setFocusable(false);
+    }
+
     this->addView(view);
     overlays.push_back(view);
     // The overlay takes the input; otherwise buttons would still reach the
@@ -658,10 +683,59 @@ void Shell::popOverlay() {
         }
     }
 
+    if (overlays.empty()) {
+        for (auto* target : disabledUnderlying) target->setFocusable(true);
+        disabledUnderlying.clear();
+    }
+
     // removeView queues the deletion for the end of the frame: the view may
     // still be the one running the action that asked for the close.
     this->removeView(top);
     if (focusInside || brls::Application::getCurrentFocus() == nullptr) focusDefault();
+}
+
+void Shell::reloadTheme(const std::string& reopenSettings) {
+    // Deferred: the caller is usually a row inside the view tree being
+    // replaced, so the click has to finish before the rebuild.
+    brls::sync([this, reopenSettings]() {
+        for (auto* overlay : overlays) this->removeView(overlay);
+        overlays.clear();
+        // The old page/menu trees are being discarded: their focus state is
+        // irrelevant now and must not be touched after they are freed.
+        disabledUnderlying.clear();
+
+        for (auto* page : pages) contentArea->removeView(page);
+        pages.clear();
+        this->removeView(menuBar);
+        this->removeView(contentArea);
+        this->removeView(hintBar);
+
+        this->setBackgroundColor(nvg(currentScheme().background));
+
+        menuBar = new MenuBar();
+        this->addView(menuBar);
+
+        contentArea = new brls::Box(brls::Axis::COLUMN);
+        contentArea->setGrow(1.0f);
+        contentArea->setWidthPercentage(100);
+        this->addView(contentArea);
+
+        hintBar = new HintBar();
+        this->addView(hintBar);
+
+        std::vector<std::string> titles;
+        for (int i = 0; i < kPageCount; ++i) {
+            titles.emplace_back(pageTitle(static_cast<Page>(i)));
+        }
+        menuBar->setTabs(titles, static_cast<int>(current));
+        menuBar->setActivateCallback([this](int index) { showPage(static_cast<Page>(index)); });
+
+        buildPages();
+        showPage(current);
+        focusDefault();
+
+        if (!reopenSettings.empty()) openSettingsOverlay(this, reopenSettings);
+    });
 }
 
 brls::View* Shell::getDefaultFocus() {
@@ -677,10 +751,14 @@ brls::View* Shell::getDefaultFocus() {
 
 void Shell::focusDefault() {
     if (!overlays.empty()) {
+        // Never fall through to the page while an overlay is up: that is what
+        // put the focus on a control hidden behind it.
         if (auto* target = overlays.back()->getDefaultFocus()) {
             brls::Application::giveFocus(target);
-            return;
+        } else {
+            brls::Application::giveFocus(overlays.back());
         }
+        return;
     }
 
     const int index = static_cast<int>(current);

@@ -176,14 +176,8 @@ private:
         const int currentOffset = append ? offset : 0;
         auto aliveFlag = alive;
         ThreadPool::instance().postThen<std::vector<BangumiItem>>([currentOffset]() {
-            Settings& settings = Settings::instance();
-            const std::string mode =
-                settings.getString(settings::kBangumiAcceleration, BangumiAcceleration::kDirect);
-            // The mirror caches the popularity list; the official API serves
-            // the trending list. Both are the same ranking.
-            if (mode == BangumiAcceleration::kMirror) {
-                return BangumiApi::instance().mirrorPopular("", 24, currentOffset);
-            }
+            // trends() tries the configured side first and falls back to the
+            // other host, so the page loads whichever one is reachable.
             return BangumiApi::instance().trends(24, currentOffset);
         },
             [this, aliveFlag, append](std::vector<BangumiItem> result) {
@@ -523,15 +517,12 @@ private:
             }
         }
 
-        auto* dialog = new brls::Dialog("选择季度");
-        for (const auto& option : options) {
-            dialog->addButton(option, [this, option]() {
-                season = option == "本周" ? "" : option;
-                header->setTitle(season.empty() ? "每日放送" : season + " 放送");
-                load();
-            });
-        }
-        dialog->open();
+        const std::string current = season.empty() ? "本周" : season;
+        pickValue("选择季度", options, options, current, [this](const std::string& option) {
+            season = option == "本周" ? "" : option;
+            header->setTitle(season.empty() ? "每日放送" : season + " 放送");
+            load();
+        });
     }
 
     void render() {

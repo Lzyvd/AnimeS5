@@ -277,15 +277,36 @@ Md3Scheme& cachedScheme() {
 Md3Scheme currentScheme() { return cachedScheme(); }
 
 void applySchemeToBorealis(const Md3Scheme& scheme) {
-    // getTheme() hands out the live theme by value; adding a colour through
-    // it is how borealis's own views pick the new role up.
+    // Theme wraps a pointer to the live value table, so a copy still writes
+    // through to the theme borealis's built-in views read every frame.
     brls::Theme theme = brls::Application::getTheme();
 
-    // The built-in views read borealis's own role names; mapping the MD3 roles
-    // onto them is what keeps dialogs, cells and inputs consistent with the
-    // custom views.
+    // Keys borealis itself reads (views, XML styles, the frame clear colour).
+    theme.addColor("brls/clear", toNvg(scheme.background));
     theme.addColor("brls/background", toNvg(scheme.background));
     theme.addColor("brls/text", toNvg(scheme.onSurface));
+    theme.addColor("brls/text_disabled", toNvg(scheme.onSurfaceVariant.withAlpha(0.38f)));
+    theme.addColor("brls/backdrop", toNvg(scheme.scrim));
+    theme.addColor("brls/accent", toNvg(scheme.primary));
+    theme.addColor("brls/click_pulse", toNvg(scheme.primary.withAlpha(0.15f)));
+    theme.addColor("brls/highlight/background", toNvg(scheme.primaryContainer));
+    theme.addColor("brls/highlight/color1", toNvg(scheme.primary));
+    theme.addColor("brls/highlight/color2", toNvg(scheme.tertiary));
+    theme.addColor("brls/list/listItem_value_color", toNvg(scheme.primary));
+    theme.addColor("brls/sidebar/background", toNvg(scheme.surfaceContainer));
+    theme.addColor("brls/sidebar/active_item", toNvg(scheme.primary));
+    theme.addColor("brls/sidebar/separator", toNvg(scheme.outlineVariant));
+    theme.addColor("brls/slider/line_filled", toNvg(scheme.primary));
+    theme.addColor("brls/slider/line_empty", toNvg(scheme.surfaceContainerHighest));
+    theme.addColor("brls/slider/pointer_color", toNvg(scheme.onPrimary));
+    theme.addColor("brls/slider/pointer_border_color", toNvg(scheme.primary));
+    theme.addColor("brls/spinner/bar_color", toNvg(scheme.primary.withAlpha(0.5f)));
+    theme.addColor("brls/applet_frame/separator", toNvg(scheme.outlineVariant));
+    theme.addColor("brls/header/border", toNvg(scheme.outlineVariant));
+    theme.addColor("brls/header/rectangle", toNvg(scheme.outline));
+    theme.addColor("brls/header/subtitle", toNvg(scheme.onSurfaceVariant));
+
+    // The role names the custom views use, kept for completeness.
     theme.addColor("brls/text/secondary", toNvg(scheme.onSurfaceVariant));
     theme.addColor("brls/text/disabled", toNvg(scheme.onSurfaceVariant.withAlpha(0.38f)));
     theme.addColor("brls/primary", toNvg(scheme.primary));
@@ -304,7 +325,6 @@ void applySchemeToBorealis(const Md3Scheme& scheme) {
     theme.addColor("brls/separator", toNvg(scheme.outlineVariant));
     theme.addColor("brls/scrim", toNvg(scheme.scrim));
     theme.addColor("brls/shadow", toNvg(scheme.shadow));
-    theme.addColor("brls/highlight/background", toNvg(scheme.primaryContainer));
     theme.addColor("brls/highlight/color", toNvg(scheme.onPrimaryContainer));
     theme.addColor("brls/sidebar/active", toNvg(scheme.secondaryContainer));
     theme.addColor("brls/button/primary/background", toNvg(scheme.primary));
@@ -318,10 +338,8 @@ void applySchemeToBorealis(const Md3Scheme& scheme) {
     theme.addColor("brls/input/border", toNvg(scheme.outline));
     theme.addColor("brls/dialog/background", toNvg(scheme.surfaceContainerHigh));
     theme.addColor("brls/dialog/shadow", toNvg(scheme.shadow));
-    theme.addColor("brls/applet_frame/separator", toNvg(scheme.outlineVariant));
     theme.addColor("brls/hints/background", toNvg(scheme.surfaceContainerLow));
     theme.addColor("brls/hints/color", toNvg(scheme.onSurfaceVariant));
-    theme.addColor("brls/header/border", toNvg(scheme.outlineVariant));
     theme.addColor("brls/tab/background", toNvg(scheme.surfaceContainer));
     theme.addColor("brls/tab/active", toNvg(scheme.primary));
     theme.addColor("brls/tab/inactive", toNvg(scheme.onSurfaceVariant));
@@ -350,6 +368,11 @@ void refreshTheme() {
     // resolves to dark for the same reason.
     const bool dark = mode != "light";
     cachedScheme() = buildScheme(seed, dark);
+    // Switch the base theme borealis picks so the frame clear colour and any
+    // built-in widget follow the chosen mode as well.
+    if (brls::Platform* platform = brls::Application::getPlatform()) {
+        platform->setThemeVariant(dark ? brls::ThemeVariant::DARK : brls::ThemeVariant::LIGHT);
+    }
     applySchemeToBorealis(cachedScheme());
     Logger::instance().info("theme", "applied " + seedName + (dark ? " dark" : " light"));
 }

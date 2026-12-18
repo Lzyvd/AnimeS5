@@ -203,6 +203,10 @@ public:
     void pushOverlay(brls::View* view);
     void popOverlay();
 
+    /// Rebuilds the menu, pages, hints and overlays with the current theme.
+    /// `reopenSettings` names a settings page to reopen afterwards.
+    void reloadTheme(const std::string& reopenSettings = "");
+
     /// Gives focus to the topmost overlay, the current page or the current
     /// menu tab, in that order. Called when the focused view disappeared.
     void focusDefault();
@@ -216,6 +220,8 @@ private:
     HintBar* hintBar = nullptr;
     std::vector<brls::View*> pages;
     std::vector<brls::View*> overlays;
+    /// Views under the overlay stack made unfocusable, to restore on close.
+    std::vector<brls::View*> disabledUnderlying;
     Page current = Page::Recommend;
 
     void buildPages();

@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 #include <borealis.hpp>
+#include <borealis/core/assets.hpp>
+#include <borealis/core/font.hpp>
 #include <nanovg.h>
 
 #include "core/collect.hpp"
@@ -100,9 +102,16 @@ void ensureFonts() {
         std::string name;
         const char* relative;
     };
+    // The console's own pads are drawn with the PS5 (DualSense) glyph font;
+    // the bundled switch_icons.ttf was an empty placeholder.
+#ifdef PS5
+    const char* iconFont = "font/keymap_ps5.ttf";
+#else
+    const char* iconFont = "font/keymap_xbox.ttf";
+#endif
     const std::vector<FontEntry> entries = {
         {brls::FONT_REGULAR, "font/switch_font.ttf"},
-        {brls::FONT_SWITCH_ICONS, "font/switch_icons.ttf"},
+        {brls::FONT_SWITCH_ICONS, iconFont},
         {brls::FONT_EMOJI, "font/emoji.ttf"},
         {brls::FONT_MATERIAL_ICONS, "material/MaterialIcons-Regular.ttf"},
     };
@@ -244,6 +253,13 @@ int main(int argc, char* argv[]) {
 
     // The workers the network and parsing work runs on.
     ThreadPool::instance().start(6);
+
+    // Point the hint glyph loader at the console's own controller font.
+#ifdef PS5
+    brls::FontLoader::USER_ICON_PATH = BRLS_ASSET("font/keymap_ps5.ttf");
+#else
+    brls::FontLoader::USER_ICON_PATH = BRLS_ASSET("font/keymap_xbox.ttf");
+#endif
 
     markStage("animes5: app init");
     if (!brls::Application::init()) {

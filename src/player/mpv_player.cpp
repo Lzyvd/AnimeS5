@@ -9,6 +9,7 @@
 #include <mpv/render_gl.h>
 
 #include "../core/logger.hpp"
+#include "../core/store.hpp"
 #include "../core/util.hpp"
 
 namespace animes5 {
@@ -224,7 +225,36 @@ bool MpvPlayer::initialize() {
     // The application draws the video itself, so mpv must not open a window.
     mpv_set_option_string(handle, "vid", "yes");
     mpv_set_option_string(handle, "vo", "libmpv");
-    mpv_set_option_string(handle, "hwdec", "auto-safe");
+#ifdef PS5
+    // The console's decoder is a pair of mpv video decoders implemented on top
+    // of SceVideodec2, selected through `vd` rather than hwdec. Without this
+    // the hardware path is never used (and software 1080p is far too slow).
+    const bool hardware = Settings::instance().getBool(settings::kPlayerHardwareDecode, true);
+    if (hardware) {
+        mpv_set_option_string(handle, "vd", "h264_ps5,hevc_ps5,");
+    } else {
+        mpv_set_option_string(handle, "vd", "!h264_ps5,!hevc_ps5,auto");
+    }
+    mpv_set_option_string(handle, "ao", "sdl");
+    mpv_set_option_string(handle, "audio-channels", "stereo");
+    mpv_set_option_string(handle, "video-timing-offset", "0");
+    mpv_set_option_string(handle, "hr-seek", "yes");
+    mpv_set_option_string(handle, "reset-on-next-file", "speed,pause");
+    mpv_set_option_string(handle, "vd-lavc-threads", "4");
+    mpv_set_option_string(handle, "vd-lavc-fast", "yes");
+    mpv_set_option_string(handle, "demuxer-max-bytes", "32M");
+    mpv_set_option_string(handle, "demuxer-readahead-secs", "10");
+    mpv_set_option_string(handle, "cache-secs", "30");
+    mpv_set_option_string(handle, "vd-queue-enable", "no");
+    mpv_set_option_string(handle, "audio-threads", "1");
+    mpv_set_option_string(handle, "demuxer-threads", "0");
+    mpv_set_option_string(handle, "vd-spawn", "no");
+    mpv_set_option_string(handle, "sws-scaler", "fast-bilinear");
+    mpv_set_option_string(handle, "sws-fast", "yes");
+#else
+    const bool hardware = Settings::instance().getBool(settings::kPlayerHardwareDecode, true);
+    mpv_set_option_string(handle, "hwdec", hardware ? "auto-safe" : "no");
+#endif
     mpv_set_option_string(handle, "keep-open", "yes");
     mpv_set_option_string(handle, "idle", "yes");
     mpv_set_option_string(handle, "ytdl", "no");
@@ -235,8 +265,10 @@ bool MpvPlayer::initialize() {
     mpv_set_option_string(handle, "osd-level", "0");
     // A larger cache keeps a slow source from stalling the picture.
     mpv_set_option_string(handle, "cache", "yes");
+#ifndef PS5
     mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB");
     mpv_set_option_string(handle, "demuxer-readahead-secs", "20");
+#endif
 
     if (mpv_initialize(handle) < 0) {
         Logger::instance().error("player", "mpv_initialize failed");
@@ -423,7 +455,12 @@ void MpvPlayer::addSubtitle(const std::string& url, const std::string& title) {
 }
 
 void MpvPlayer::setHardwareDecode(bool enabled) {
+#ifdef PS5
+    // Decoder selection on the console goes through `vd`, not hwdec.
+    impl_->setString("vd", enabled ? "h264_ps5,hevc_ps5," : "!h264_ps5,!hevc_ps5,auto");
+#else
     impl_->setString("hwdec", enabled ? "auto-safe" : "no");
+#endif
 }
 
 void MpvPlayer::setShader(const std::string& shaderPath) {

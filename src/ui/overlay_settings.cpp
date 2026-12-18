@@ -436,14 +436,17 @@ private:
             }
             auto* seedRow = new SettingRow("主题配色", "Material Design 3 配色方案", []() {});
             seedRow->setValue(settings.getString(settings::kThemeColor, "violet"));
-            seedRow->registerClickAction([seedRow, seedLabels, seedValues](brls::View*) {
+            seedRow->registerClickAction([this, seedRow, seedLabels, seedValues](brls::View*) {
                 pickValue("主题配色", seedLabels, seedValues,
                           Settings::instance().getString(settings::kThemeColor, "violet"),
-                          [seedRow](const std::string& value) {
+                          [this, seedRow](const std::string& value) {
                               Settings::instance().setString(settings::kThemeColor, value);
                               Settings::instance().save();
+                              // Rebuild the whole UI: views capture their
+                              // colours when constructed, so only fresh views
+                              // show the new scheme in every place.
                               refreshTheme();
-                              seedRow->setValue(value);
+                              if (shell_ != nullptr) shell_->reloadTheme(id_);
                           });
                 return true;
             });
@@ -452,13 +455,13 @@ private:
             auto* modeRow = new SettingRow("深色模式", "大屏环境推荐深色", []() {});
             const bool dark = settings.getString(settings::kThemeMode, "dark") != "light";
             modeRow->setValue(dark ? "深色" : "浅色");
-            modeRow->registerClickAction([modeRow](brls::View*) {
+            modeRow->registerClickAction([this, modeRow](brls::View*) {
                 const bool nowDark =
                     Settings::instance().getString(settings::kThemeMode, "dark") != "light";
                 Settings::instance().setString(settings::kThemeMode, nowDark ? "light" : "dark");
                 Settings::instance().save();
                 refreshTheme();
-                modeRow->setValue(nowDark ? "浅色" : "深色");
+                if (shell_ != nullptr) shell_->reloadTheme(id_);
                 return true;
             });
             list->addView(modeRow);
@@ -588,13 +591,15 @@ private:
                 list->addView(row);
             };
 
-            addChoice("番剧条目加速", "番剧信息与评论", settings::kBangumiAcceleration,
+            addChoice("番剧条目加速", "番剧信息与评论（失败时自动切换）",
+                      settings::kBangumiAcceleration, {"镜像", "直连"}, {"mirror", "direct"},
+                      "mirror");
+            addChoice("规则仓库加速", "规则下载与更新（失败时自动切换）", settings::kRulesMirror,
+                      {"jsDelivr", "gh-proxy", "直连", "GitCode", "fastly", "ghfast"},
+                      {"jsdelivr", "ghproxy", "github", "gitcode", "fastly", "ghfast"},
+                      "jsdelivr");
+            addChoice("图片加速", "封面与头像（直连失败时自动走镜像）", settings::kImageAcceleration,
                       {"直连", "镜像"}, {"direct", "mirror"}, "direct");
-            addChoice("规则仓库加速", "规则下载与更新", settings::kRulesMirror,
-                      {"直连", "gh-proxy", "ghfast", "GitCode"},
-                      {"github", "ghproxy", "ghfast", "gitcode"}, "github");
-            addChoice("图片加速", "封面与头像", settings::kImageAcceleration, {"直连", "镜像"},
-                      {"direct", "mirror"}, "direct");
 
             // The proxy, which the brief asks for.
             auto* proxyRow = new SettingRow("代理", "HTTP 或 SOCKS5", []() {});
@@ -765,7 +770,7 @@ private:
             list->addView(name);
 
             auto* version = new brls::Label();
-            version->setText("版本 1.0.5");
+            version->setText("版本 1.0.6");
             version->setFontSize(type::titleMedium);
             version->setTextColor(nvgColor(currentScheme().onSurface));
             version->setMarginTop(space::xs);

@@ -230,6 +230,8 @@ public:
 /// Which host the rule repository is read from.
 namespace RulesMirror {
 constexpr const char* kGithub = "github";  ///< raw.githubusercontent.com
+constexpr const char* kJsDelivr = "jsdelivr"; ///< cdn.jsdelivr.net (reachable behind the GFW)
+constexpr const char* kFastly = "fastly";  ///< fastly.jsdelivr.net
 constexpr const char* kGhProxy = "ghproxy";///< gh-proxy.org
 constexpr const char* kGhFast = "ghfast";  ///< ghfast.top
 constexpr const char* kGitCode = "gitcode";///< raw.gitcode.com

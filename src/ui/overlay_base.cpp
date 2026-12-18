@@ -1,11 +1,12 @@
 // AnimeS5 - shared overlay building blocks implementation.
 #include "overlay_base.hpp"
 
+#include <borealis/core/activity.hpp>
 #include <borealis/core/application.hpp>
 #include <borealis/core/ime.hpp>
 #include <borealis/core/input.hpp>
-#include <borealis/views/dialog.hpp>
 #include <borealis/views/progress_spinner.hpp>
+#include <borealis/views/scrolling_frame.hpp>
 #include <nanovg.h>
 
 #include "shell.hpp"
@@ -16,16 +17,18 @@ NVGcolor nvgColor(const Color& color) { return nvgRGBAf(color.r, color.g, color.
 
 namespace {
 
-/// The first focusable view that is actually visible in the subtree.
+/// The first focusable view that is actually visible in the subtree. A
+/// container that holds focusable children (a scrolling frame, for example)
+/// yields to its content instead of swallowing the focus itself.
 brls::View* firstFocusable(brls::View* view) {
     if (view == nullptr) return nullptr;
     if (view->getVisibility() != brls::Visibility::VISIBLE) return nullptr;
-    if (view->isFocusable()) return view;
     if (auto* box = dynamic_cast<brls::Box*>(view)) {
         for (auto* child : box->getChildren()) {
             if (auto* found = firstFocusable(child)) return found;
         }
     }
+    if (view->isFocusable()) return view;
     return nullptr;
 }
 
@@ -155,17 +158,97 @@ void promptText(const std::string& title, const std::string& initial,
                      initial, brls::KEYBOARD_DISABLE_NONE);
 }
 
+namespace {
+
+/// A full-screen single-choice list. It lives in its own activity, so it can
+/// hold any number of options (borealis dialogs stop at three buttons) and
+/// input can never wander into the screen underneath.
+class PickerActivity : public brls::Activity {
+public:
+    PickerActivity(std::string title, std::vector<std::string> labels,
+                   std::vector<std::string> values, std::string currentValue,
+                   std::function<void(const std::string&)> onPick)
+        : title_(std::move(title)), labels_(std::move(labels)), values_(std::move(values)),
+          current_(std::move(currentValue)), onPick_(std::move(onPick)) {}
+
+    brls::View* createContentView() override {
+        auto* root = new brls::Box(brls::Axis::COLUMN);
+        root->setWidthPercentage(100);
+        root->setHeightPercentage(100);
+        root->setBackgroundColor(nvgColor(currentScheme().background));
+
+        auto* bar = new brls::Box(brls::Axis::ROW);
+        bar->setWidthPercentage(100);
+        bar->setHeight(layout::menuBarHeight);
+        bar->setAlignItems(brls::AlignItems::CENTER);
+        bar->setPadding(0, layout::sidePadding, 0, layout::sidePadding);
+
+        auto* title = new brls::Label();
+        title->setText(title_);
+        title->setFontSize(type::headlineSmall);
+        title->setTextColor(nvgColor(currentScheme().onSurface));
+        bar->addView(title);
+        root->addView(bar);
+
+        auto* body = new brls::Box(brls::Axis::COLUMN);
+        body->setGrow(1.0f);
+        body->setWidthPercentage(100);
+        body->setPadding(space::lg, layout::sidePadding, space::md, layout::sidePadding);
+        root->addView(body);
+
+        auto* scroller = new brls::ScrollingFrame();
+        scroller->setGrow(1.0f);
+        scroller->setWidthPercentage(100);
+        auto* list = new brls::Box(brls::Axis::COLUMN);
+        list->setWidthPercentage(100);
+
+        brls::View* selectedRow = nullptr;
+        for (size_t i = 0; i < labels_.size(); ++i) {
+            const std::string value = i < values_.size() ? values_[i] : labels_[i];
+            const bool selected = value == current_;
+            auto* row = new SettingRow(labels_[i], selected ? "当前选项" : "", []() {});
+            row->setValue(selected ? "✓" : "");
+            const std::string picked = value;
+            row->registerClickAction([this, picked](brls::View*) {
+                auto callback = onPick_;
+                const std::string chosen = picked;
+                brls::Application::popActivity(brls::TransitionAnimation::NONE,
+                                               [callback, chosen]() {
+                                                   if (callback) callback(chosen);
+                                               });
+                return true;
+            });
+            if (selected && selectedRow == nullptr) selectedRow = row;
+            list->addView(row);
+        }
+        if (selectedRow != nullptr) list->setLastFocusedView(selectedRow);
+
+        scroller->setContentView(list);
+        body->addView(scroller);
+
+        root->registerAction("返回", brls::BUTTON_B, [](brls::View*) {
+            brls::Application::popActivity(brls::TransitionAnimation::NONE);
+            return true;
+        });
+        return root;
+    }
+
+private:
+    std::string title_;
+    std::vector<std::string> labels_;
+    std::vector<std::string> values_;
+    std::string current_;
+    std::function<void(const std::string&)> onPick_;
+};
+
+}  // namespace
+
 void pickValue(const std::string& title, const std::vector<std::string>& labels,
                const std::vector<std::string>& values, const std::string& currentValue,
                const std::function<void(const std::string&)>& onPick) {
-    auto* dialog = new brls::Dialog(title);
-    for (size_t i = 0; i < labels.size(); ++i) {
-        const std::string value = i < values.size() ? values[i] : labels[i];
-        dialog->addButton(labels[i] + (value == currentValue ? "  ✓" : ""),
-                          [onPick, value]() { onPick(value); });
-    }
-    dialog->addButton("取消", []() {});
-    dialog->open();
+    if (labels.empty()) return;
+    brls::Application::pushActivity(
+        new PickerActivity(title, labels, values, currentValue, onPick));
 }
 
 }  // namespace animes5

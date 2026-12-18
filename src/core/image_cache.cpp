@@ -94,21 +94,36 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
             return;
         }
 
-        HttpRequest request;
-        request.method = "GET";
-        request.url = url;
-        request.timeoutMs = 15000;
-        const HttpResponse response = HttpClient::instance().send(request);
-        if (!response.ok() || response.body.empty()) {
-            Logger::instance().debug("image", "failed to load " + utf8Truncate(url, 80));
+        auto download = [](const std::string& candidate) -> std::string {
+            HttpRequest request;
+            request.method = "GET";
+            request.url = candidate;
+            request.timeoutMs = 8000;
+            const HttpResponse response = HttpClient::instance().send(request);
+            if (!response.ok() || response.body.empty()) return "";
+            return response.body;
+        };
+
+        std::string body = download(url);
+        if (body.empty() && url.find("wsrv.nl") == std::string::npos &&
+            url.find("bgm.tv") != std::string::npos) {
+            // The direct image host is blocked on some networks; the same
+            // image through the mirror keeps the covers visible.
+            const size_t scheme = url.find("://");
+            const std::string withoutScheme =
+                scheme == std::string::npos ? url : url.substr(scheme + 3);
+            body = download("https://wsrv.nl/?url=" + urlEncode(withoutScheme));
+        }
+        if (body.empty()) {
+            Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 80));
             onReady(std::string());
             return;
         }
 
-        impl_->remember(key, response.body);
+        impl_->remember(key, body);
         fsutil::ensureDirectory(paths::imageCacheDirectory());
-        fsutil::writeFileAtomic(path, response.body);
-        onReady(response.body);
+        fsutil::writeFileAtomic(path, body);
+        onReady(body);
     });
 }
 

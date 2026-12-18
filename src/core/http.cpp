@@ -4,12 +4,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <sstream>
 
 #include <curl/curl.h>
 #include <iconv.h>
+
+#include "store.hpp"
 
 namespace animes5 {
 namespace {
@@ -203,6 +206,17 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, static_cast<long>(request.maxRedirects));
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, request.verifyPeer ? 1L : 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, request.verifyPeer ? 2L : 0L);
+    // The console ships no usable CA bundle for libcurl (its default points at
+    // a host path that does not exist in the title sandbox), so every TLS
+    // request verifies against the bundle carried inside the application.
+    const std::string caBundle = paths::assetsRoot() + "/cacert.pem";
+    {
+        std::FILE* probe = std::fopen(caBundle.c_str(), "rb");
+        if (probe != nullptr) {
+            std::fclose(probe);
+            curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle.c_str());
+        }
+    }
     // Sites behind a CDN hand out a body for a HEAD or a range request that
     // would otherwise be truncated; asking for identity keeps sizes honest.
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);

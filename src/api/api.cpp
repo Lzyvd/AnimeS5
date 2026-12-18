@@ -2,9 +2,12 @@
 #include "api.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 #include "../core/http.hpp"
 #include "../core/logger.hpp"
@@ -115,6 +118,169 @@ json parseOrNull(const std::string& text) {
     } catch (const std::exception&) {
         return json();
     }
+}
+
+/// A short description of a failed response, including the HTTP status when
+/// the transport itself succeeded.
+std::string describeFailure(const HttpResponse& response) {
+    if (!response.error.empty()) return response.error;
+    return "HTTP " + std::to_string(response.status);
+}
+
+/// True when the settings ask for the mirror first. The official hosts are
+/// still tried afterwards, so a blocked host never leaves a page empty.
+bool preferBangumiMirror() {
+    return Settings::instance().getString(settings::kBangumiAcceleration,
+                                          BangumiAcceleration::kMirror) ==
+           BangumiAcceleration::kMirror;
+}
+
+/// GETs a Bangumi endpoint and its api.kazumi.fyi twin, trying the preferred
+/// side first. `mirrorPath` is the path (with query) on the mirror domain.
+HttpResponse bangumiGet(const std::string& official, const std::string& mirrorPath,
+                        const std::map<std::string, std::string>& headers) {
+    const std::string mirror = std::string(kBangumiMirror) + mirrorPath;
+    std::vector<std::string> urls;
+    if (preferBangumiMirror()) {
+        urls = {mirror, official};
+    } else {
+        urls = {official, mirror};
+    }
+    HttpResponse last;
+    for (const auto& url : urls) {
+        last = HttpClient::instance().get(url, headers);
+        if (last.ok()) return last;
+    }
+    return last;
+}
+
+/// A cached catalogue built from the mirror's popularity pages, used when the
+/// official search host cannot be reached. Only the mirror can serve search
+/// and it requires a signature we do not carry, so the client filters what
+/// the mirror does expose instead of failing with an empty screen.
+const std::vector<BangumiItem>& mirrorCatalog() {
+    static std::mutex mutex;
+    static std::vector<BangumiItem> cache;
+    static long long fetchedAt = 0;
+    static long long lastAttempt = 0;
+    std::lock_guard<std::mutex> lock(mutex);
+    const long long now = nowMs();
+    if (!cache.empty() && (now - fetchedAt) < 10LL * 60LL * 1000LL) return cache;
+    if (lastAttempt != 0 && (now - lastAttempt) < 15LL * 1000LL) return cache;
+    lastAttempt = now;
+
+    // Eight pages of 100, fetched four at a time: a wider catalogue makes the
+    // local search fallback useful while keeping the first lookup short.
+    constexpr int kPages = 8;
+    std::vector<std::vector<BangumiItem>> pages(kPages);
+    std::atomic<int> nextPage{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&]() {
+            for (;;) {
+                const int page = nextPage.fetch_add(1);
+                if (page >= kPages) break;
+                const std::string url =
+                    withQuery(std::string(kBangumiMirror) + "/kazumi/v1/popular/subjects",
+                              {{"limit", "100"}, {"offset", std::to_string(page * 100)}});
+                const HttpResponse response = HttpClient::instance().get(url, bangumiHeaders());
+                if (!response.ok()) continue;
+                const json document = parseOrNull(response.text);
+                const json* list = nullptr;
+                if (document.is_array()) {
+                    list = &document;
+                } else if (document.is_object()) {
+                    auto data = document.find("data");
+                    if (data != document.end() && data->is_array()) list = &(*data);
+                }
+                if (list == nullptr) continue;
+                for (const auto& entry : *list) {
+                    if (!entry.is_object()) continue;
+                    BangumiItem item = BangumiItem::fromJson(entry);
+                    if (item.id != 0) pages[static_cast<size_t>(page)].push_back(item);
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) worker.join();
+
+    std::vector<BangumiItem> out;
+    std::vector<int> seen;
+    for (const auto& page : pages) {
+        for (const auto& item : page) {
+            if (std::find(seen.begin(), seen.end(), item.id) != seen.end()) continue;
+            seen.push_back(item.id);
+            out.push_back(item);
+        }
+    }
+    if (!out.empty()) {
+        cache = std::move(out);
+        fetchedAt = now;
+    }
+    Logger::instance().info("bangumi", "mirror catalogue: " + std::to_string(cache.size()) + " entries");
+    return cache;
+}
+
+/// Applies the search filter locally over the mirror catalogue.
+BangumiSearchPage searchMirrorCatalog(const SearchFilter& filter, int limit, int offset) {
+    BangumiSearchPage page;
+    const std::vector<BangumiItem>& all = mirrorCatalog();
+    if (all.empty()) return page;
+
+    const std::string keyword = toLower(trim(filter.keyword));
+    std::vector<BangumiItem> matched;
+    for (const auto& item : all) {
+        if (!filter.nsfw && item.nsfw) continue;
+        if (!keyword.empty()) {
+            const std::string hay =
+                toLower(item.displayName() + " " + item.name + " " + item.nameCn + " " +
+                        item.nameOriginal);
+            if (hay.find(keyword) == std::string::npos) continue;
+        }
+        if (!filter.tags.empty()) {
+            bool allTags = true;
+            for (const auto& tag : filter.tags) {
+                if (std::find(item.tags.begin(), item.tags.end(), tag) == item.tags.end()) {
+                    allTags = false;
+                    break;
+                }
+            }
+            if (!allTags) continue;
+        }
+        if (!filter.weekdays.empty() &&
+            std::find(filter.weekdays.begin(), filter.weekdays.end(), item.airWeekday) ==
+                filter.weekdays.end()) {
+            continue;
+        }
+        if (filter.hasScoreRange &&
+            (item.score < filter.scoreMin || item.score > filter.scoreMax)) {
+            continue;
+        }
+        if (filter.hasRankRange) {
+            if (item.rank <= 0 || item.rank < filter.rankMin || item.rank > filter.rankMax) continue;
+        }
+        matched.push_back(item);
+    }
+
+    if (filter.sort == "rank") {
+        std::stable_sort(matched.begin(), matched.end(), [](const BangumiItem& a, const BangumiItem& b) {
+            const int ra = a.rank > 0 ? a.rank : 999999;
+            const int rb = b.rank > 0 ? b.rank : 999999;
+            return ra < rb;
+        });
+    } else if (filter.sort == "score") {
+        std::stable_sort(matched.begin(), matched.end(), [](const BangumiItem& a, const BangumiItem& b) {
+            return a.score > b.score;
+        });
+    }
+    // "heat" and "match" keep the popularity order the mirror already returned.
+
+    page.rawCount = static_cast<int>(matched.size());
+    for (int i = std::max(0, offset);
+         i < static_cast<int>(matched.size()) && static_cast<int>(page.items.size()) < limit; ++i) {
+        page.items.push_back(matched[static_cast<size_t>(i)]);
+    }
+    return page;
 }
 
 }  // namespace
@@ -370,15 +536,13 @@ std::string BangumiApi::accelerateImage(const std::string& url) {
 
 std::vector<std::vector<BangumiItem>> BangumiApi::calendar() {
     std::vector<std::vector<BangumiItem>> week(7);
-    const std::string mode =
-        Settings::instance().getString(settings::kBangumiAcceleration, BangumiAcceleration::kDirect);
 
-    // The mirror only caches season calendars, so the weekly one always goes
-    // to the official next API.
-    const HttpResponse response = HttpClient::instance().get(
-        std::string(kBangumiNext) + "/p1/calendar", bangumiHeaders());
+    // The weekly calendar is served by both the official next API and the
+    // mirror; the helper tries the configured side first.
+    const HttpResponse response = bangumiGet(std::string(kBangumiNext) + "/p1/calendar",
+                                             "/p1/calendar", bangumiHeaders());
     if (!response.ok()) {
-        Logger::instance().warn("bangumi", "calendar failed: " + response.error);
+        Logger::instance().warn("bangumi", "calendar failed: " + describeFailure(response));
         return week;
     }
 
@@ -403,10 +567,9 @@ std::vector<std::vector<BangumiItem>> BangumiApi::calendarBySeason(const std::st
     std::string start, end;
     if (!seasonRange(season, start, end)) return week;
 
-    const std::string mode =
-        Settings::instance().getString(settings::kBangumiAcceleration, BangumiAcceleration::kDirect);
-
-    if (mode == BangumiAcceleration::kMirror) {
+    // The mirror caches the season calendar, so it answers even when the
+    // official search host is unreachable.
+    {
         const std::string url =
             withQuery(std::string(kBangumiMirror) + "/kazumi/v1/calendar/season",
                       {{"start", start}, {"end", end}});
@@ -459,18 +622,29 @@ std::vector<std::vector<BangumiItem>> BangumiApi::calendarBySeason(const std::st
 
 std::vector<BangumiItem> BangumiApi::trends(int limit, int offset, int type) {
     std::vector<BangumiItem> items;
-    const std::string url = withQuery(std::string(kBangumiNext) + "/p1/trending/subjects",
-                                      {{"type", std::to_string(type)},
-                                       {"limit", std::to_string(limit)},
-                                       {"offset", std::to_string(offset)}});
-    const HttpResponse response = HttpClient::instance().get(url, bangumiHeaders());
+    const std::string official = withQuery(
+        std::string(kBangumiNext) + "/p1/trending/subjects",
+        {{"type", std::to_string(type)},
+         {"limit", std::to_string(limit)},
+         {"offset", std::to_string(offset)}});
+    // The mirror serves the same ranking list, cached, under its own path.
+    const std::string mirrorPath = withQuery(
+        "/kazumi/v1/popular/subjects",
+        {{"limit", std::to_string(limit)}, {"offset", std::to_string(offset)}});
+    const HttpResponse response = bangumiGet(official, mirrorPath, bangumiHeaders());
     if (!response.ok()) {
-        Logger::instance().warn("bangumi", "trends failed: " + response.error);
+        Logger::instance().warn("bangumi", "trends failed: " + describeFailure(response));
         return items;
     }
     const json document = parseOrNull(response.text);
-    auto data = document.find("data");
-    if (data == document.end() || !data->is_array()) return items;
+    const json* data = nullptr;
+    if (document.is_object()) {
+        auto field = document.find("data");
+        if (field != document.end() && field->is_array()) data = &(*field);
+    } else if (document.is_array()) {
+        data = &document;
+    }
+    if (data == nullptr) return items;
     for (const auto& entry : *data) {
         if (!entry.is_object()) continue;
         auto subject = entry.find("subject");
@@ -534,12 +708,24 @@ BangumiSearchPage BangumiApi::search(const SearchFilter& filter, int limit, int 
     request.body = body.dump();
     request.bodyType = "json";
     request.headers = bangumiHeaders();
-    // A search with a keyword must reach the official API: the mirror's
-    // cached endpoints only serve the popularity and calendar lists.
-    const HttpResponse response = HttpClient::instance().send(request);
+    HttpResponse response = HttpClient::instance().send(request);
     if (!response.ok()) {
-        Logger::instance().warn("bangumi", "search failed: " + response.error);
-        return page;
+        // The mirror exposes the same path (signature protected for search,
+        // but worth one try), then the cached catalogue is filtered locally.
+        HttpRequest mirrorRequest = request;
+        mirrorRequest.url = withQuery(std::string(kBangumiMirror) + "/v0/search/subjects",
+                                      {{"limit", std::to_string(limit)},
+                                       {"offset", std::to_string(offset)}});
+        const HttpResponse mirrorResponse = HttpClient::instance().send(mirrorRequest);
+        if (mirrorResponse.ok()) {
+            response = mirrorResponse;
+        } else {
+            Logger::instance().warn(
+                "bangumi", "search failed: " + describeFailure(response) +
+                               "；改用镜像目录本地检索");
+            page = searchMirrorCatalog(filter, limit, offset);
+            return page;
+        }
     }
 
     const json document = parseOrNull(response.text);
@@ -554,8 +740,9 @@ BangumiSearchPage BangumiApi::search(const SearchFilter& filter, int limit, int 
 
 bool BangumiApi::subject(int id, BangumiItem& out) {
     if (id <= 0) return false;
-    const HttpResponse response = HttpClient::instance().get(
-        std::string(kBangumiApi) + "/v0/subjects/" + std::to_string(id), bangumiHeaders());
+    const std::string path = "/v0/subjects/" + std::to_string(id);
+    const HttpResponse response =
+        bangumiGet(std::string(kBangumiApi) + path, path, bangumiHeaders());
     if (!response.ok()) return false;
     const json document = parseOrNull(response.text);
     if (!document.is_object()) return false;
@@ -565,10 +752,15 @@ bool BangumiApi::subject(int id, BangumiItem& out) {
 
 std::vector<EpisodeItem> BangumiApi::episodes(int subjectId) {
     std::vector<EpisodeItem> items;
-    const std::string url = withQuery(std::string(kBangumiApi) + "/v0/episodes",
-                                      {{"subject_id", std::to_string(subjectId)}});
-    const HttpResponse response = HttpClient::instance().get(url, bangumiHeaders());
-    if (!response.ok()) return items;
+    const std::map<std::string, std::string> query = {
+        {"subject_id", std::to_string(subjectId)}, {"limit", "100"}, {"offset", "0"}};
+    const std::string url = withQuery(std::string(kBangumiApi) + "/v0/episodes", query);
+    const std::string mirrorPath = withQuery("/v0/episodes", query);
+    const HttpResponse response = bangumiGet(url, mirrorPath, bangumiHeaders());
+    if (!response.ok()) {
+        Logger::instance().warn("bangumi", "episodes failed: " + describeFailure(response));
+        return items;
+    }
     const json document = parseOrNull(response.text);
     auto data = document.find("data");
     if (data == document.end() || !data->is_array()) return items;
@@ -578,9 +770,9 @@ std::vector<EpisodeItem> BangumiApi::episodes(int subjectId) {
 
 std::vector<PersonItem> BangumiApi::characters(int subjectId) {
     std::vector<PersonItem> items;
-    const HttpResponse response = HttpClient::instance().get(
-        std::string(kBangumiApi) + "/v0/subjects/" + std::to_string(subjectId) + "/characters",
-        bangumiHeaders());
+    const std::string path = "/v0/subjects/" + std::to_string(subjectId) + "/characters";
+    const HttpResponse response =
+        bangumiGet(std::string(kBangumiApi) + path, path, bangumiHeaders());
     if (!response.ok()) return items;
     const json document = parseOrNull(response.text);
     if (!document.is_array()) return items;
@@ -598,9 +790,9 @@ std::vector<PersonItem> BangumiApi::characters(int subjectId) {
 
 std::vector<PersonItem> BangumiApi::staff(int subjectId) {
     std::vector<PersonItem> items;
-    const HttpResponse response = HttpClient::instance().get(
-        std::string(kBangumiApi) + "/v0/subjects/" + std::to_string(subjectId) + "/persons",
-        bangumiHeaders());
+    const std::string path = "/v0/subjects/" + std::to_string(subjectId) + "/persons";
+    const HttpResponse response =
+        bangumiGet(std::string(kBangumiApi) + path, path, bangumiHeaders());
     if (!response.ok()) return items;
     const json document = parseOrNull(response.text);
     if (!document.is_array()) return items;
@@ -618,10 +810,12 @@ std::vector<PersonItem> BangumiApi::staff(int subjectId) {
 
 std::vector<CommentItem> BangumiApi::comments(int subjectId, int limit, int offset) {
     std::vector<CommentItem> items;
+    const std::map<std::string, std::string> query = {{"limit", std::to_string(limit)},
+                                                         {"offset", std::to_string(offset)}};
+    const std::string path = "/p1/subjects/" + std::to_string(subjectId) + "/comments";
     const std::string url =
-        withQuery(std::string(kBangumiNext) + "/p1/subjects/" + std::to_string(subjectId) + "/comments",
-                  {{"limit", std::to_string(limit)}, {"offset", std::to_string(offset)}});
-    const HttpResponse response = HttpClient::instance().get(url, bangumiHeaders());
+        withQuery(std::string(kBangumiNext) + path, query);
+    const HttpResponse response = bangumiGet(url, withQuery(path, query), bangumiHeaders());
     if (!response.ok()) return items;
     const json document = parseOrNull(response.text);
     auto data = document.find("data");
@@ -632,9 +826,9 @@ std::vector<CommentItem> BangumiApi::comments(int subjectId, int limit, int offs
 
 std::vector<BangumiItem> BangumiApi::relations(int subjectId) {
     std::vector<BangumiItem> items;
-    const HttpResponse response = HttpClient::instance().get(
-        std::string(kBangumiApi) + "/v0/subjects/" + std::to_string(subjectId) + "/subjects",
-        bangumiHeaders());
+    const std::string path = "/v0/subjects/" + std::to_string(subjectId) + "/subjects";
+    const HttpResponse response =
+        bangumiGet(std::string(kBangumiApi) + path, path, bangumiHeaders());
     if (!response.ok()) return items;
     const json document = parseOrNull(response.text);
     if (!document.is_array()) return items;
@@ -833,6 +1027,8 @@ std::vector<DanmakuEntry> DanmakuApi::byAutoMatch(int danDanBangumiId, int episo
 // ------------------------------------------------------------------ rules ---
 
 std::string RulesMirror::baseUrl(const std::string& mirror) {
+    if (mirror == kJsDelivr) return "https://cdn.jsdelivr.net/gh/Predidit/KazumiRules@main/";
+    if (mirror == kFastly) return "https://fastly.jsdelivr.net/gh/Predidit/KazumiRules@main/";
     if (mirror == kGhProxy) return "https://gh-proxy.org/";
     if (mirror == kGhFast) return "https://ghfast.top/";
     if (mirror == kGitCode) return "https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/";
@@ -840,7 +1036,9 @@ std::string RulesMirror::baseUrl(const std::string& mirror) {
 }
 
 std::vector<std::pair<std::string, std::string>> RulesMirror::options() {
-    return {{kGithub, "直连"}, {kGhProxy, "gh-proxy"}, {kGhFast, "ghfast"}, {kGitCode, "GitCode"}};
+    // Ordered by how reliably each one answers from mainland networks.
+    return {{kJsDelivr, "jsDelivr"}, {kGhProxy, "gh-proxy"}, {kGithub, "直连"},
+            {kGitCode, "GitCode"}, {kFastly, "fastly"}, {kGhFast, "ghfast"}};
 }
 
 RulesRepositoryClient& RulesRepositoryClient::instance() {
@@ -851,7 +1049,8 @@ RulesRepositoryClient& RulesRepositoryClient::instance() {
 std::string RulesRepositoryClient::repositoryBase() const {
     const std::string custom = trim(Settings::instance().getString(settings::kRulesRepository));
     if (!custom.empty()) return custom;
-    return RulesMirror::baseUrl(Settings::instance().getString(settings::kRulesMirror, RulesMirror::kGithub));
+    return RulesMirror::baseUrl(
+        Settings::instance().getString(settings::kRulesMirror, RulesMirror::kJsDelivr));
 }
 
 bool RulesRepositoryClient::setCustomRepository(const std::string& url, std::string& error) {
@@ -909,13 +1108,24 @@ bool RulesRepositoryClient::setCustomRepository(const std::string& url, std::str
     return true;
 }
 
+namespace {
+std::mutex g_rulesBaseMutex;
+std::string g_preferredRulesBase;
+}  // namespace
+
 bool RulesRepositoryClient::fetchWithFallback(
     const std::function<bool(const std::string& base, std::string& error)>& attempt,
     std::string& error) {
-    // The configured base first, then every other mirror, so one blocked host
-    // does not stop a rule update.
+    // The configured base first, then the one that last worked, then every
+    // mirror in reliability order, so one blocked host does not stop a rule
+    // update and the 89 rule downloads after the catalogue do not re-probe
+    // dead hosts each time.
     std::vector<std::string> bases;
     bases.push_back(repositoryBase());
+    {
+        std::lock_guard<std::mutex> lock(g_rulesBaseMutex);
+        if (!g_preferredRulesBase.empty()) bases.push_back(g_preferredRulesBase);
+    }
     for (const auto& option : RulesMirror::options()) {
         const std::string base = RulesMirror::baseUrl(option.first);
         if (std::find(bases.begin(), bases.end(), base) == bases.end()) bases.push_back(base);
@@ -924,7 +1134,11 @@ bool RulesRepositoryClient::fetchWithFallback(
     std::string lastError;
     for (const auto& base : bases) {
         std::string attemptError;
-        if (attempt(base, attemptError)) return true;
+        if (attempt(base, attemptError)) {
+            std::lock_guard<std::mutex> lock(g_rulesBaseMutex);
+            g_preferredRulesBase = base;
+            return true;
+        }
         lastError = attemptError;
         Logger::instance().warn("rules", "mirror " + base + " failed: " + attemptError);
     }
@@ -1011,16 +1225,39 @@ bool RulesRepositoryClient::fetchAll(
     }
 
     std::vector<Plugin> fetched;
-    for (size_t i = 0; i < catalog.size(); ++i) {
-        Plugin plugin;
-        std::string ruleError;
-        if (fetchRule(catalog[i].name, plugin, ruleError)) {
-            fetched.push_back(plugin);
-        } else {
-            failures.push_back(catalog[i].name + ": " + ruleError);
-        }
-        if (onProgress) onProgress(i + 1, catalog.size());
+    std::mutex resultMutex;
+    std::atomic<size_t> nextIndex{0};
+    std::atomic<size_t> finished{0};
+    const size_t workerCount =
+        std::min<size_t>(4, std::max<size_t>(1, catalog.size() > 0 ? catalog.size() : 1));
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount);
+    for (size_t t = 0; t < workerCount; ++t) {
+        workers.emplace_back([&]() {
+            for (;;) {
+                const size_t i = nextIndex.fetch_add(1);
+                if (i >= catalog.size()) break;
+                Plugin plugin;
+                std::string ruleError;
+                const bool ok = fetchRule(catalog[i].name, plugin, ruleError);
+                const size_t done = finished.fetch_add(1) + 1;
+                {
+                    std::lock_guard<std::mutex> lock(resultMutex);
+                    if (ok) {
+                        fetched.push_back(plugin);
+                    } else {
+                        failures.push_back(catalog[i].name + ": " + ruleError);
+                    }
+                    if (onProgress) onProgress(done, catalog.size());
+                }
+                if (done % 10 == 0 || done == catalog.size()) {
+                    Logger::instance().info("rules", "downloaded " + std::to_string(done) + "/" +
+                                                         std::to_string(catalog.size()));
+                }
+            }
+        });
     }
+    for (auto& worker : workers) worker.join();
 
     int addedCount = 0;
     int updatedCount = 0;

@@ -689,7 +689,9 @@ void testRepository() {
     check(contains(RulesMirror::baseUrl(RulesMirror::kGhProxy), "gh-proxy.org"), "gh-proxy 镜像");
     check(contains(RulesMirror::baseUrl(RulesMirror::kGhFast), "ghfast.top"), "ghfast 镜像");
     check(contains(RulesMirror::baseUrl(RulesMirror::kGitCode), "raw.gitcode.com"), "GitCode 镜像");
-    check(RulesMirror::options().size() == 4, "四个镜像可选");
+    check(contains(RulesMirror::baseUrl(RulesMirror::kJsDelivr), "cdn.jsdelivr.net"), "jsDelivr 镜像");
+    check(contains(RulesMirror::baseUrl(RulesMirror::kFastly), "fastly.jsdelivr.net"), "fastly 镜像");
+    check(RulesMirror::options().size() >= 6, "镜像列表包含 jsDelivr 等全部候选");
 
     // A GitHub web page is refused with the same message Kazumi shows.
     RulesRepositoryClient& client = RulesRepositoryClient::instance();
