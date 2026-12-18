@@ -1,4 +1,4 @@
-# AnimeS5 v1.0.4
+# AnimeS5 v1.0.5
 
 PS5 一站式追番弹幕平台（稳定性修复版）。基于 ps5-payload-sdk 的 PS5 homebrew，兼容 Kazumi 规则格式。
 
@@ -23,6 +23,14 @@ PS5upload 会依据 `sce_sys/param.json` 识别为应用文件夹。
 - Anime4K 超分辨率（效率档 / 质量档）
 - HTTP / SOCKS5 代理，bangumi 与 GitHub 镜像
 - Material Design 3 主题，7 套种子色
+
+## v1.0.5 修复
+
+- 修复界面完全没有文字与图标：title 沙箱拒绝 access(2)，字体加载器因此跳过全部字体；
+  改为直接读取文件，并增加内存兜底加载与字体诊断日志
+- 修复 `getDefaultFont()` 缓存无效字体 id 的问题
+- 补齐 Material 图标字体；翻译与超分着色器读取不再依赖 stat
+- PS5 软件版本同步：`contentVersion` 01.005.000（信息页显示 1.005.000）
 
 ## v1.0.4 修复
 
@@ -65,4 +73,4 @@ PS5upload 会依据 `sce_sys/param.json` 识别为应用文件夹。
 
 ## 附件
 
-- `AnimeS5-PS5-v1.0.4.zip` — 可直接上传的应用文件夹（解压得 `PPSA99505/`）
+- `AnimeS5-PS5-v1.0.5.zip` — 可直接上传的应用文件夹（解压得 `PPSA99505/`）

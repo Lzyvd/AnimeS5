@@ -14,6 +14,7 @@
     limitations under the License.
 */
 
+#include <cstdio>
 #include <unistd.h>
 
 #include <borealis/core/application.hpp>
@@ -28,21 +29,25 @@ namespace brls
 
 bool FontLoader::loadFontFromFile(std::string fontName, std::string filePath)
 {
-    if (access(filePath.c_str(), F_OK) != -1)
+    // A title sandbox can refuse access(2) on the application image while a
+    // normal open still succeeds, so the open itself is the existence test.
+    FILE* probe = fopen(filePath.c_str(), "rb");
+    if (probe == nullptr)
     {
-        bool loaded = Application::loadFontFromFile(fontName, filePath);
+        Logger::warning("\"{}\" font couldn't be located (searched at \"{}\")", fontName, filePath);
+        return false;
+    }
+    fclose(probe);
 
-        if (!loaded)
-        {
-            Logger::error("{} font was located but couldn't be loaded", fontName);
-            return false;
-        }
+    bool loaded = Application::loadFontFromFile(fontName, filePath);
 
-        return true;
+    if (!loaded)
+    {
+        Logger::error("{} font was located but couldn't be loaded", fontName);
+        return false;
     }
 
-    Logger::warning("\"{}\" font couldn't be located (searched at \"{}\")", fontName, filePath);
-    return false;
+    return true;
 }
 
 bool FontLoader::loadMaterialFromResources()

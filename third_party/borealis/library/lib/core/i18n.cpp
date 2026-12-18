@@ -108,14 +108,12 @@ static void loadLocale(std::string locale, nlohmann::json* target)
     {
         std::string path = localePath + "/" + name;
 
-        std::error_code existsError;
-        if (!fs::exists(path, existsError))
-            continue;
-
         nlohmann::json strings;
 
         std::ifstream jsonStream;
         jsonStream.open(path);
+        if (!jsonStream.is_open())
+            continue;
 
         try
         {

@@ -1406,12 +1406,13 @@ int Application::getFont(std::string fontName)
 
 int Application::getDefaultFont()
 {
+    // Looked up on every call: a function-local static would remember the
+    // invalid id returned before the fonts finished loading.
 #ifdef __SWITCH__
-    static int regular = Application::getFont(FONT_CHINESE_SIMPLIFIED);
+    return Application::getFont(FONT_CHINESE_SIMPLIFIED);
 #else
-    static int regular = Application::getFont(FONT_REGULAR);
+    return Application::getFont(FONT_REGULAR);
 #endif
-    return regular;
 }
 
 bool Application::XMLViewsRegisterContains(std::string name)

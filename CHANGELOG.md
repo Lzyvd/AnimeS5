@@ -1,3 +1,33 @@
+# AnimeS5 v1.0.5
+
+修复界面没有文字、没有图标的问题（所有文字宽度为 0，只剩胶囊背景）。
+
+## 修复
+
+- **字体不加载**：PS5 title 沙箱会拒绝 `access(2)`，borealis 的字体加载器以 `access`
+  做存在性检查，导致中文正文字体与按键图标字体全部未加载，所有文字测量宽度为 0。
+  现在改为直接 `fopen` 读取文件；主程序另加字体自检：若平台加载器未装入字体，
+  直接读取 `/app0/resources/font/...`（失败时再试相对路径与原始 `open/read`）并经
+  `loadFontFromMemory` 装入，同时注册 emoji/图标回退字体，并把每个字体的结果写入日志
+- **默认字体缓存**：`Application::getDefaultFont()` 此前把首次查询结果缓存在函数内静态变量，
+  若查询发生在字体加载前会永久返回无效字体；改为每次实时查询
+- **Material 图标字体**：补齐 `resources/material/MaterialIcons-Regular.ttf`
+  （此前 borealis 内置控件所需的图标字体缺失）
+- **翻译探测**：改用 `ifstream` 直接打开文件判断存在，不再依赖 `stat`
+- **超分着色器**：去掉对 `stat` 的存在性判断，直接读取着色器文件，读不到时才告警
+
+## 版本同步
+
+- `sce_sys/param.json` 的 `contentVersion` 从 `01.000.000` 改为 `01.005.000`
+  （PS5 主界面「信息」里显示的软件版本随之变为 1.005.000），`masterVersion` 同步为 `01.05`
+
+## 验证
+
+- 规则引擎自检 175 项全部通过
+- PS5 交叉编译通过，native title 签名 `integrity: valid`
+
+---
+
 # AnimeS5 v1.0.4
 
 修复进入主界面时的崩溃，并补上视频与弹幕渲染。

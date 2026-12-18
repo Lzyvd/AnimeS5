@@ -65,10 +65,6 @@ std::string superResolutionShaderLabel(SuperResolutionShader shader) {
 std::string prepareShaderDirectory() {
     const std::string source = paths::assetsRoot() + "/shaders";
     const std::string target = paths::dataRoot() + "/shaders";
-    if (!fsutil::exists(source)) {
-        Logger::instance().warn("superres", "shader assets missing at " + source);
-        return "";
-    }
     if (!fsutil::ensureDirectory(target)) return "";
 
     // The title folder is read-only, so the shaders are copied out once and
@@ -88,17 +84,25 @@ std::string prepareShaderDirectory() {
                  "Anime4K_Restore_CNN_VL_Compute_Mobile.glsl",
                  "Anime4K_Restore_CNN_VL.glsl"};
     }
+    int copied = 0;
     for (const auto& name : names) {
         if (!endsWith(name, ".glsl")) continue;
         const std::string from = source + "/" + name;
         const std::string to = target + "/" + name;
 
+        // Reading the file is the existence check: stat/access on the title
+        // image can be refused on the console even when the read succeeds.
         std::string content;
-        if (!fsutil::readFile(from, content)) continue;
+        if (!fsutil::readFile(from, content) || content.empty()) continue;
+        ++copied;
 
         std::string existing;
         if (fsutil::readFile(to, existing) && existing == content) continue;
         fsutil::writeFileAtomic(to, content);
+    }
+    if (copied == 0) {
+        Logger::instance().warn("superres", "shader assets missing at " + source);
+        return "";
     }
     return target;
 }

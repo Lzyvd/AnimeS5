@@ -1,11 +1,17 @@
 // AnimeS5 - entry point.
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <borealis.hpp>
+#include <nanovg.h>
 
 #include "core/collect.hpp"
 #include "core/http.hpp"
@@ -38,6 +44,112 @@ void markStage(const char* stage) {
 #else
     (void)stage;
 #endif
+}
+
+/// Reads a bundled resource file. The absolute path is tried first, then the
+/// path relative to the title image (the title's fopen wrapper routes relative
+/// paths under /app0), then a raw open/read; every failure reason is recorded.
+bool readBundledResource(const std::string& relative, std::vector<unsigned char>& out,
+                         std::string& reason) {
+    const std::vector<std::string> candidates = {std::string(BRLS_RESOURCES) + relative, relative};
+    for (const std::string& path : candidates) {
+        errno = 0;
+        FILE* file = std::fopen(path.c_str(), "rb");
+        if (file != nullptr) {
+            unsigned char buffer[65536];
+            size_t count = 0;
+            while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+                out.insert(out.end(), buffer, buffer + count);
+            }
+            const bool failed = std::ferror(file) != 0;
+            std::fclose(file);
+            if (!failed && !out.empty()) return true;
+            out.clear();
+            reason += path + ": read failed; ";
+        } else {
+            reason += path + ": fopen errno " + std::to_string(errno) + "; ";
+        }
+
+        // A stdio failure says nothing about the raw syscall; try it too.
+        errno = 0;
+        const int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            reason += path + ": open errno " + std::to_string(errno) + "; ";
+            continue;
+        }
+        unsigned char buffer[65536];
+        ssize_t count = 0;
+        while ((count = ::read(fd, buffer, sizeof(buffer))) > 0) {
+            out.insert(out.end(), buffer, buffer + count);
+        }
+        const bool failed = count < 0;
+        ::close(fd);
+        if (!failed && !out.empty()) return true;
+        out.clear();
+        reason += path + ": raw read failed; ";
+    }
+    return false;
+}
+
+/// Makes sure the fonts the interface draws with exist. The platform loader
+/// can miss them when the console refuses permission probes on the title
+/// image, so a missing font is loaded here straight from the bundled files.
+void ensureFonts() {
+    using namespace animes5;
+    struct FontEntry {
+        std::string name;
+        const char* relative;
+    };
+    const std::vector<FontEntry> entries = {
+        {brls::FONT_REGULAR, "font/switch_font.ttf"},
+        {brls::FONT_SWITCH_ICONS, "font/switch_icons.ttf"},
+        {brls::FONT_EMOJI, "font/emoji.ttf"},
+        {brls::FONT_MATERIAL_ICONS, "material/MaterialIcons-Regular.ttf"},
+    };
+
+    bool loadedAny = false;
+    for (const auto& entry : entries) {
+        if (brls::Application::getFont(entry.name) != brls::FONT_INVALID) continue;
+        std::vector<unsigned char> bytes;
+        std::string reason;
+        if (!readBundledResource(entry.relative, bytes, reason)) {
+            Logger::instance().error("fonts", "cannot read " + std::string(entry.relative) + " (" +
+                                                   reason + ")");
+            continue;
+        }
+        auto* memory = static_cast<unsigned char*>(std::malloc(bytes.size()));
+        if (memory == nullptr) {
+            Logger::instance().error("fonts", "out of memory reading " + std::string(entry.relative));
+            continue;
+        }
+        std::memcpy(memory, bytes.data(), bytes.size());
+        if (!brls::Application::loadFontFromMemory(entry.name, memory, bytes.size(), true)) {
+            Logger::instance().error("fonts", "cannot parse " + std::string(entry.relative));
+            std::free(memory);
+            continue;
+        }
+        loadedAny = true;
+    }
+
+    const int regular = brls::Application::getFont(brls::FONT_REGULAR);
+    const int icons = brls::Application::getFont(brls::FONT_SWITCH_ICONS);
+    const int emoji = brls::Application::getFont(brls::FONT_EMOJI);
+    const int material = brls::Application::getFont(brls::FONT_MATERIAL_ICONS);
+    NVGcontext* vg = brls::Application::getNVGContext();
+    if (vg != nullptr && loadedAny) {
+        if (regular != brls::FONT_INVALID && emoji != brls::FONT_INVALID) {
+            nvgAddFallbackFontId(vg, regular, emoji);
+        }
+        if (regular != brls::FONT_INVALID && icons != brls::FONT_INVALID) {
+            nvgAddFallbackFontId(vg, regular, icons);
+        }
+        if (icons != brls::FONT_INVALID && regular != brls::FONT_INVALID) {
+            nvgAddFallbackFontId(vg, icons, regular);
+        }
+    }
+    Logger::instance().info("fonts", "regular=" + std::to_string(regular) + " icons=" +
+                                         std::to_string(icons) + " emoji=" + std::to_string(emoji) +
+                                         " material=" + std::to_string(material));
 }
 
 /// Applies the network settings the user chose, so every request from the
@@ -150,6 +262,8 @@ int main(int argc, char* argv[]) {
     brls::Application::createWindow("AnimeS5");
     Logger::instance().info("app", "window created");
     markStage("animes5: window");
+
+    ensureFonts();
 
     refreshTheme();
 

@@ -67,9 +67,10 @@ bool DesktopFontLoader::loadFont(const std::string& name, const std::string& pat
         }
     } else
 #endif
-    if (access(path.c_str(), F_OK) != -1 && Application::loadFontFromFile(name, path)) {
+    // Do not gate on access(2): the console sandbox may refuse it for files
+    // that open normally. Let the loader report whether the file is readable.
+    if (Application::loadFontFromFile(name, path))
         return true;
-    }
 
     return false;
 }

@@ -765,7 +765,7 @@ private:
             list->addView(name);
 
             auto* version = new brls::Label();
-            version->setText("版本 1.0.4");
+            version->setText("版本 1.0.5");
             version->setFontSize(type::titleMedium);
             version->setTextColor(nvgColor(currentScheme().onSurface));
             version->setMarginTop(space::xs);
