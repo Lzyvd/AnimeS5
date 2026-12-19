@@ -66,6 +66,14 @@ int main(int argc, char** argv) {
 
         const std::vector<BangumiItem> popular = OfflineData::popular("", 24, 0);
         check(popular.size() == 24, "首页离线取 24 条");
+        check(OfflineData::hasCover(popular.front().id), "内置封面索引可查询");
+        {
+            BangumiItem remote = popular.front();
+            remote.imageUrl = "https://lain.bgm.tv/example.jpg";
+            std::vector<BangumiItem> items = {remote};
+            OfflineData::applyLocalCovers(items);
+            check(startsWith(items.front().imageUrl, "offline:"), "联网结果复用内置封面");
+        }
         bool hasCover = false;
         bool hasOfflineUrl = false;
         for (const auto& item : popular) {

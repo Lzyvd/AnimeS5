@@ -266,7 +266,9 @@ bool Application::internalMainLoop()
     // Render
 #ifdef PS5
     const double ps5RenderStart = getCPUTimeUsec();
+#endif
     Application::frame();
+#ifdef PS5
     const double ps5RenderEnd = getCPUTimeUsec();
 #endif
 

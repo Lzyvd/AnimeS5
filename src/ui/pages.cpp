@@ -170,7 +170,7 @@ public:
             if (loading) return true;
             items.clear();
             offset = 0;
-            load();
+            load(true);
             return true;
         }
         return false;
@@ -195,22 +195,44 @@ private:
     FetchReport report;
     int offset = 0;
     int generation = 0;
+    bool provisional = false;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     bool loading = false;
 
-    void load() {
+    void load(bool force = false) {
         loading = true;
         const int gen = ++generation;
-        body->clearViews();
-        body->addView(makeLoading());
-        notice->setVisibility(brls::Visibility::GONE);
-
         const int currentOffset = offset;
         const std::string tag = currentTag;
+        provisional = false;
+
+        // Show the bundled snapshot at once on the first page, then let the
+        // network refresh replace it when an answer arrives. A console network
+        // that black-holes a host can take seconds, and the page should never
+        // sit on a spinner meanwhile.
+        bool showingSnapshot = false;
+        if (currentOffset == 0 && OfflineData::available()) {
+            std::vector<BangumiItem> local = OfflineData::popular(tag, 24, 0);
+            if (!local.empty()) {
+                items = std::move(local);
+                report = FetchReport{};
+                report.offline = true;
+                report.source = "离线数据 " + OfflineData::generatedAt();
+                provisional = true;
+                showingSnapshot = true;
+                render();
+            }
+        }
+        if (!showingSnapshot) {
+            body->clearViews();
+            body->addView(makeLoading());
+            notice->setVisibility(brls::Visibility::GONE);
+        }
+
         auto aliveFlag = alive;
         ThreadPool::instance().postThen<PopularResult>(
-            [tag, currentOffset]() {
-                return BangumiApi::instance().popular(tag, 24, currentOffset);
+            [tag, currentOffset, force]() {
+                return BangumiApi::instance().popular(tag, 24, currentOffset, force);
             },
             [this, aliveFlag, currentOffset, gen](PopularResult result) {
                 brls::sync([this, aliveFlag, currentOffset, gen, result = std::move(result)]() {
@@ -218,6 +240,7 @@ private:
                     // A newer tag or refresh makes this answer stale.
                     if (gen != generation) return;
                     loading = false;
+                    provisional = false;
                     report = result.report;
                     if (currentOffset == 0) items.clear();
                     // The mirror can repeat an entry across pages; keep the list unique.
@@ -236,13 +259,19 @@ private:
 
     void render() {
         body->clearViews();
-        if (report.hasFailures()) {
+        if (provisional) {
+            const std::string text = "已显示内置离线榜单（" + OfflineData::generatedAt() + "），正在联网刷新…";
+            notice->setText(text);
+            notice->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+            notice->setVisibility(brls::Visibility::VISIBLE);
+        } else if (report.hasFailures()) {
             const std::string text =
                 report.offline
                     ? ("当前显示内置离线榜单（" + OfflineData::generatedAt() +
                        "）。网络加载失败：" + report.failureText())
                     : ("部分数据源失败：" + report.failureText());
             notice->setText(utf8Truncate(text, 120));
+            notice->setTextColor(nvgColor(currentScheme().error));
             notice->setVisibility(brls::Visibility::VISIBLE);
         } else {
             notice->setVisibility(brls::Visibility::GONE);
@@ -561,15 +590,35 @@ private:
     std::string season;  ///< empty means "this week"
     int selectedDay = 0;
     int generation = 0;
+    bool provisional = false;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     bool loading = false;
 
     void load() {
         loading = true;
         const int gen = ++generation;
-        body->clearViews();
-        body->addView(makeLoading());
-        notice->setVisibility(brls::Visibility::GONE);
+        provisional = false;
+
+        bool showingSnapshot = false;
+        if (season.empty() && OfflineData::available()) {
+            auto local = OfflineData::calendar();
+            bool any = false;
+            for (const auto& day : local) any = any || !day.empty();
+            if (any) {
+                week = std::move(local);
+                report = FetchReport{};
+                report.offline = true;
+                report.source = "离线数据 " + OfflineData::generatedAt();
+                provisional = true;
+                showingSnapshot = true;
+                render();
+            }
+        }
+        if (!showingSnapshot) {
+            body->clearViews();
+            body->addView(makeLoading());
+            notice->setVisibility(brls::Visibility::GONE);
+        }
 
         const std::string currentSeason = season;
         auto aliveFlag = alive;
@@ -588,6 +637,7 @@ private:
                         if (!aliveFlag->load()) return;
                         if (gen != generation) return;
                         loading = false;
+                        provisional = false;
                         week = outcome.first;
                         report = outcome.second;
                         render();
@@ -625,13 +675,18 @@ private:
 
     void render() {
         body->clearViews();
-        if (report.hasFailures()) {
+        if (provisional) {
+            notice->setText("已显示内置离线时间表（" + OfflineData::generatedAt() + "），正在联网刷新…");
+            notice->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+            notice->setVisibility(brls::Visibility::VISIBLE);
+        } else if (report.hasFailures()) {
             const std::string text =
                 report.offline
                     ? ("当前显示内置离线时间表（" + OfflineData::generatedAt() +
                        "）。网络加载失败：" + report.failureText())
                     : ("部分数据源失败：" + report.failureText());
             notice->setText(utf8Truncate(text, 120));
+            notice->setTextColor(nvgColor(currentScheme().error));
             notice->setVisibility(brls::Visibility::VISIBLE);
         } else {
             notice->setVisibility(brls::Visibility::GONE);
@@ -836,8 +891,8 @@ public:
             row->setWidthPercentage(100);
             row->setAlignItems(brls::AlignItems::CENTER);
             row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-            row->setPadding(space::md, space::lg, space::md, space::lg);
-            row->setMarginBottom(space::xs);
+            row->setPadding(space::xs, space::lg, space::xs, space::lg);
+            row->setMarginBottom(space::xxs);
             row->setCornerRadius(shape::cornerLarge);
             row->setBackgroundColor(nvgColor(currentScheme().surfaceContainer));
             row->setFocusable(true);

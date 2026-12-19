@@ -55,7 +55,14 @@ set(ENV{PKG_CONFIG_PATH} "$ENV{PS5_PAYLOAD_SDK}/target/user/homebrew/lib/pkgconf
 pkg_search_module(MPV REQUIRED mpv)
 message(STATUS "Found libmpv: ${MPV_VERSION}")
 list(APPEND APP_PLATFORM_INCLUDE ${MPV_INCLUDE_DIRS})
-list(APPEND APP_PLATFORM_LIB ${MPV_STATIC_LIBRARIES})
+# The console links a static libmpv (everything bundled into the title); a host
+# build links the system's shared libmpv, whose private codec libs are not
+# installed as development packages.
+if (PLATFORM_PS5)
+    list(APPEND APP_PLATFORM_LIB ${MPV_STATIC_LIBRARIES})
+else ()
+    list(APPEND APP_PLATFORM_LIB ${MPV_LIBRARIES})
+endif ()
 link_directories(${MPV_LIBRARY_DIRS})
 
 pkg_search_module(LIBXML2 REQUIRED libxml-2.0)

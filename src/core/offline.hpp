@@ -36,6 +36,13 @@ std::vector<std::vector<BangumiItem>> calendar();
 /// cover was not shipped.
 bool readCover(const std::string& imageUrl, std::string& bytes);
 
+/// True when a bundled cover exists for this subject id.
+bool hasCover(int id);
+
+/// Uses the bundled cover (`offline:<id>`) for any item that has one, so a
+/// freshly fetched list reuses the local pictures instead of re-downloading.
+void applyLocalCovers(std::vector<BangumiItem>& items);
+
 }  // namespace OfflineData
 
 }  // namespace animes5

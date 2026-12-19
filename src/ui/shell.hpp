@@ -6,6 +6,7 @@
 //   bottom right - the button hints for the focused view
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>

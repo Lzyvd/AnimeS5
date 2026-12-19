@@ -39,14 +39,7 @@ extern "C" int sceKernelUsleep(unsigned microseconds);
 
 namespace {
 
-/// Records how far start-up got, for the crash report shown on the console.
-void markStage(const char* stage) {
-#ifdef PS5
-    if (wiliwili_mark != nullptr) wiliwili_mark(stage);
-#else
-    (void)stage;
-#endif
-}
+
 
 /// Reads a bundled resource file. The absolute path is tried first, then the
 /// path relative to the title image (the title's fopen wrapper routes relative
@@ -184,6 +177,10 @@ void applyNetworkSettings() {
 
 int main(int argc, char* argv[]) {
     using namespace animes5;
+    // The interface is laid out on a 1920x1080 canvas; borealis scales it to
+    // the real window (1920x1080 = 1x, 3840x2160 = 2x).
+    brls::Application::ORIGINAL_WINDOW_WIDTH = 1920;
+    brls::Application::ORIGINAL_WINDOW_HEIGHT = 1080;
     markStage("animes5: main");
 
 #ifdef PS5

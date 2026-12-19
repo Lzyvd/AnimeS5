@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -293,11 +294,91 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
     }
 
-    const CURLcode code = curl_easy_perform(curl);
+    // The console's libcurl can sit inside a blocking connect() for its full
+    // TCP retry period (75 s observed) even when CONNECTTIMEOUT/TIMEOUT are
+    // set, which freezes a page load. The multi interface keeps the transfer
+    // non-blocking, and this loop enforces both deadlines itself.
+    CURLcode code = CURLE_OK;
+    CURLM* multi = curl_multi_init();
+    if (multi == nullptr) {
+        code = curl_easy_perform(curl);
+    } else {
+        curl_multi_add_handle(multi, curl);
+        const auto start = std::chrono::steady_clock::now();
+        const bool hasTotal = request.timeoutMs > 0;
+        const bool hasConnect = request.connectTimeoutMs > 0;
+        const auto totalDeadline = start + std::chrono::milliseconds(hasTotal ? request.timeoutMs : 0);
+        const auto connectDeadline =
+            start + std::chrono::milliseconds(hasConnect ? request.connectTimeoutMs : 0);
+        bool connected = false;
+        bool timedOut = false;
+        int running = 1;
+        while (true) {
+            CURLMcode performCode = curl_multi_perform(multi, &running);
+            if (performCode != CURLM_OK && performCode != CURLM_UNKNOWN_OPTION) {
+                break;
+            }
+            if (running == 0) break;
+            if (progressState.aborted.load()) break;
+
+            double connectTime = 0.0;
+            curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &connectTime);
+            if (connectTime > 0.0) connected = true;
+
+            const auto now = std::chrono::steady_clock::now();
+            long waitMs = 100;
+            if (hasTotal) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(totalDeadline - now).count();
+                if (left <= 0) {
+                    timedOut = true;
+                    break;
+                }
+                waitMs = std::min<long>(waitMs, left);
+            }
+            if (!connected && hasConnect) {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(connectDeadline - now).count();
+                if (left <= 0) {
+                    timedOut = true;
+                    break;
+                }
+                waitMs = std::min<long>(waitMs, left);
+            }
+            curl_multi_poll(multi, nullptr, 0, static_cast<int>(std::max<long>(1, waitMs)), nullptr);
+        }
+
+        if (timedOut) {
+            code = CURLE_OPERATION_TIMEDOUT;
+        } else {
+            CURLMsg* message = nullptr;
+            int remaining = 0;
+            CURLcode result = CURLE_OK;
+            while ((message = curl_multi_info_read(multi, &remaining)) != nullptr) {
+                if (message->msg == CURLMSG_DONE) {
+                    result = message->data.result;
+                    break;
+                }
+            }
+            if (progressState.aborted.load()) {
+                result = CURLE_ABORTED_BY_CALLBACK;
+            }
+            // No DONE message yet (loop broke on an error) is treated as ok if
+            // the handle was not reported failed; otherwise report its code.
+            code = result;
+        }
+        curl_multi_remove_handle(multi, curl);
+        curl_multi_cleanup(multi);
+    }
 
     if (code != CURLE_OK) {
         response.code = static_cast<int>(code);
-        response.error = errorBuffer[0] != '\0' ? errorBuffer : curl_easy_strerror(code);
+        if (code == CURLE_OPERATION_TIMEDOUT) {
+            const long limit = request.timeoutMs > 0 ? request.timeoutMs : request.connectTimeoutMs;
+            response.error = "Operation timed out after " + std::to_string(limit) + " ms";
+        } else if (code == CURLE_ABORTED_BY_CALLBACK && progressState.aborted.load()) {
+            response.error = "aborted";
+        } else {
+            response.error = errorBuffer[0] != '\0' ? errorBuffer : curl_easy_strerror(code);
+        }
         if (progressState.aborted.load()) response.error = "aborted";
     }
 

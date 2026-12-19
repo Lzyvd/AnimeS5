@@ -113,10 +113,12 @@ public:
 
     void clearCache();
 
+    ~DanmakuRepository();
+
 private:
-    DanmakuRepository() = default;
+    DanmakuRepository();
     struct Impl;
-    std::unique_ptr<Impl> impl_ = std::make_unique<Impl>();
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace animes5

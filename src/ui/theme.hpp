@@ -108,9 +108,9 @@ constexpr float xxl = 48.0f;
 /// Sizes used by the shell, at 1080p. The shell scales them to the output.
 namespace layout {
 /// Height of the primary menu bar.
-constexpr float menuBarHeight = 72.0f;
+constexpr float menuBarHeight = 80.0f;
 /// Height of the button hint bar (including the rounded container).
-constexpr float hintBarHeight = 84.0f;
+constexpr float hintBarHeight = 92.0f;
 /// Horizontal padding of the shell.
 constexpr float sidePadding = 48.0f;
 /// A cover card in a grid.

@@ -206,11 +206,12 @@ SDLVideoContext::SDLVideoContext(std::string windowTitle, uint32_t windowWidth, 
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #elif defined(PS5)
-    // The console's G19 EGL driver owns exactly one fixed 1920x1080
-    // double-buffered OpenGL window and rejects any other dimensions or a
-    // resizable window, so coerce the request to what it accepts.
-    windowWidth  = 1920;
-    windowHeight = 1080;
+    // The console's G19 EGL driver owns one fixed double-buffered OpenGL
+    // window; the SDL2 in scripts/ps5/title/build_sdl2.sh selects a 3840x2160
+    // display mode before EGL starts, so the whole interface is rendered at
+    // 4K (borealis scales the 1920x1080 logical canvas by 2).
+    windowWidth  = 3840;
+    windowHeight = 2160;
     windowFlags &= ~(SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);

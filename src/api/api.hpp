@@ -155,7 +155,8 @@ public:
     /// The home page list ("热门番组"), like Kazumi: the mirror's cached
     /// popularity list when reachable, the official trending list or ranked
     /// search otherwise, and the bundled snapshot when no network host works.
-    PopularResult popular(const std::string& tag, int limit = 24, int offset = 0);
+    PopularResult popular(const std::string& tag, int limit = 24, int offset = 0,
+                          bool force = false);
 
     /// The seven lists of the weekly calendar, index 0 = Monday.
     std::vector<std::vector<BangumiItem>> calendar(FetchReport* report = nullptr);

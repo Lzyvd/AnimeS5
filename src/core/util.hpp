@@ -17,6 +17,10 @@
 
 namespace animes5 {
 
+/// Updates the crash-report breadcrumb ("animes5: ...") so a console crash
+/// shows which screen or action was active. No-op off the console.
+void markStage(const char* stage);
+
 // ---------------------------------------------------------------- strings ---
 
 std::string trim(const std::string& value);

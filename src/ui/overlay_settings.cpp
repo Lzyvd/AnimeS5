@@ -62,6 +62,8 @@ public:
             return true;
         });
 
+        markStage("animes5: rule-import-open");
+        Logger::instance().info("rules", "open import page");
         showLoading("正在获取规则仓库目录…");
         load();
     }
@@ -114,6 +116,9 @@ private:
                     loadError = error;
                     cachedOnly = fromCache;
                 }
+                Logger::instance().info("rules", "catalog ready: " + std::to_string(entries.size()) +
+                                                   " rules" + (loadError.empty() ? "" : "（" + loadError + "）"));
+                markStage("animes5: rule-import-list");
                 render();
             });
         });
@@ -252,6 +257,8 @@ private:
 
         auto aliveFlag = alive;
         const std::string name = entry.name;
+        Logger::instance().info("rules", "download rule " + name);
+        markStage("animes5: rule-import-download");
         ThreadPool::instance().post([this, aliveFlag, name, index]() {
             Plugin plugin;
             std::string error;
@@ -270,6 +277,7 @@ private:
                     Logger::instance().warn("rules", "import " + name + " failed: " + error);
                     brls::Application::notify("导入失败：" + utf8Truncate(error, 110));
                 }
+                markStage("animes5: rule-import-list");
                 // The list may have been re-rendered while the download ran,
                 // so find the row again by name rather than trusting the index.
                 for (size_t i = 0; i < entries.size(); ++i) {
@@ -1073,7 +1081,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.7\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.8\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"

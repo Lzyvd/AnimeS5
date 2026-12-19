@@ -86,16 +86,21 @@ elif [[ -s $sdl2_prefix/lib/libSDL2.a ]]; then
     exit 0
 fi
 
-if git -C "$PS5_OPENGL_CHECKOUT" apply --check "$patch_file" 2>/dev/null; then
-    echo "==> [sdl2] Applying $(basename "$patch_file")"
-    git -C "$PS5_OPENGL_CHECKOUT" apply "$patch_file"
-elif git -C "$PS5_OPENGL_CHECKOUT" apply --check --reverse "$patch_file" 2>/dev/null; then
-    echo "==> [sdl2] $(basename "$patch_file") is already applied"
-else
-    echo "integration/SDL2/CMakeLists.txt is neither patched nor patchable;" >&2
-    echo "check what changed in $PS5_OPENGL_CHECKOUT before building" >&2
-    exit 2
-fi
+for patch_file in "$patch_file" "$(cd "$(dirname "$0")" && pwd)/patches/ps5-opengl-sdl2-4k.patch"; do
+    if [[ ! -f $patch_file ]]; then
+        continue
+    fi
+    if git -C "$PS5_OPENGL_CHECKOUT" apply --check "$patch_file" 2>/dev/null; then
+        echo "==> [sdl2] Applying $(basename "$patch_file")"
+        git -C "$PS5_OPENGL_CHECKOUT" apply "$patch_file"
+    elif git -C "$PS5_OPENGL_CHECKOUT" apply --check --reverse "$patch_file" 2>/dev/null; then
+        echo "==> [sdl2] $(basename "$patch_file") is already applied"
+    else
+        echo "integration/SDL2 is neither patched nor patchable with $(basename "$patch_file");" >&2
+        echo "check what changed in $PS5_OPENGL_CHECKOUT before building" >&2
+        exit 2
+    fi
+done
 
 echo "==> [sdl2] Building SDL2 with the ps5-opengl builder"
 python3 /root/.codebuddy/artifact/2f8a7d30-9c21-4f0b-1d96-d8042f65e000/bin/tarfilter_shim.py "$integration/build.py" native \

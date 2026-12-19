@@ -7,11 +7,13 @@
 
 #include <borealis/core/activity.hpp>
 #include <borealis/core/application.hpp>
+#include <borealis/core/ime.hpp>
 #include <borealis/core/input.hpp>
 #include <borealis/views/progress_spinner.hpp>
 #include <borealis/views/scrolling_frame.hpp>
 #include <nanovg.h>
 
+#include "../core/logger.hpp"
 #include "../core/util.hpp"
 #include "shell.hpp"
 
@@ -633,10 +635,20 @@ private:
 void promptText(const std::string& title, const std::string& initial,
                 const std::function<void(const std::string&)>& onDone, const std::string& hint,
                 int maxLength) {
-    // The console's system keyboard is not reachable from a title sandbox
-    // (its imports are not bound, and calling through them crashes), so the
-    // application carries its own on-screen keyboard: it works the same on
-    // every platform and never leaves the render loop.
+    // Prefer the console's own keyboard: it offers Chinese input and system
+    // dictation. The on-screen keyboard stays as the fallback for platforms
+    // where the system dialog cannot open.
+    Logger::instance().info("keyboard", "open text prompt: " + title);
+    if (brls::ImeManager* ime = brls::Application::getImeManager()) {
+        const bool opened = ime->openForText(
+            [onDone](const std::string& text) {
+                Logger::instance().info("keyboard", "text prompt submitted");
+                if (onDone) onDone(text);
+            },
+            title, hint, maxLength, initial, brls::KEYBOARD_DISABLE_NONE);
+        if (opened) return;
+        Logger::instance().warn("keyboard", "system input unavailable; using on-screen keyboard");
+    }
     brls::Application::pushActivity(new KeyboardActivity(title, hint, initial, maxLength, onDone));
 }
 

@@ -535,6 +535,12 @@ void SDLInputManager::updateUnifiedControllerState(ControllerState* state)
     state->buttons[BUTTON_NAV_RIGHT] |= state->buttons[BUTTON_RIGHT];
     state->buttons[BUTTON_NAV_DOWN] |= state->buttons[BUTTON_DOWN];
     state->buttons[BUTTON_NAV_LEFT] |= state->buttons[BUTTON_LEFT];
+
+    // Desktop testing shortcuts: F1/F2 = Y/X, F3/F4 = LB/RB.
+    state->buttons[BUTTON_Y] |= getKeyboardKeys(SDL_SCANCODE_F1);
+    state->buttons[BUTTON_X] |= getKeyboardKeys(SDL_SCANCODE_F2);
+    state->buttons[BUTTON_LB] |= getKeyboardKeys(SDL_SCANCODE_F3);
+    state->buttons[BUTTON_RB] |= getKeyboardKeys(SDL_SCANCODE_F4);
 }
 
 void SDLInputManager::updateControllerState(ControllerState* state, int controller)

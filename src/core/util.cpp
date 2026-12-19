@@ -14,7 +14,20 @@
 
 #include "logger.hpp"
 
+#ifdef PS5
+// The native title's crash report breadcrumb; absent in host builds.
+extern "C" void wiliwili_mark(const char* stage) __attribute__((weak));
+#endif
+
 namespace animes5 {
+
+void markStage(const char* stage) {
+#ifdef PS5
+    if (wiliwili_mark != nullptr) wiliwili_mark(stage);
+#else
+    (void)stage;
+#endif
+}
 
 // ---------------------------------------------------------------- strings ---
 

@@ -250,6 +250,9 @@ struct DanmakuRepository::Impl {
     std::map<int, std::vector<DanmakuEntry>> cache;
 };
 
+DanmakuRepository::DanmakuRepository() : impl_(new Impl) {}
+DanmakuRepository::~DanmakuRepository() = default;
+
 DanmakuRepository& DanmakuRepository::instance() {
     static DanmakuRepository repository;
     return repository;

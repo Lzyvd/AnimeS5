@@ -15,7 +15,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
    - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
-   - 也可以先解压 `AnimeS5-PS5-v1.0.7.zip` 再上传，或用 FTP 传到同一路径
+   - 也可以先解压 `AnimeS5-PS5-v1.0.8.zip` 再上传，或用 FTP 传到同一路径
 2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
 3. 打开即可。首次进入会自动加载默认规则
 
@@ -50,15 +50,29 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 GitCode → 直连 依次回退；番剧条目按 镜像 → 官方 → 内置离线快照 依次回退；
 网络失败时界面直接显示错误代码（如 `错误代码 6（无法解析主机）`）。
 
-文本输入（搜索、规则仓库、代理、令牌）使用应用内屏幕键盘：方向键移动、A 确定、
-B 取消、X 清空、Y 删除，可通过「快捷词」直接输入常用中文标签。
+文本输入（搜索、规则仓库、代理、令牌）使用系统输入法（支持中文）；若系统输入不可用，
+自动回退到应用内屏幕键盘（方向键移动、A 确定、B 取消、X 清空、Y 删除，含快捷中文词）。
+
+界面以 1920×1080 为逻辑画布，PS5 原生以 3840×2160（4K）渲染（逻辑画布 2 倍缩放）。
+首页与时间表在启动时立即显示内置离线快照，联网成功后自动替换为在线数据。
 
 ## 离线数据
 
 应用内置 `resources/data/offline.json` 与 `resources/data/covers/`（约 6.4 MB）：
 240 条热门番组、797 条检索目录、一周时间表与 311 张封面。当所有网络数据源都失败时
 （例如主机 DNS 无法解析 `api.kazumi.fyi`），首页、时间表与搜索会自动使用离线快照，
-并在页面顶部显示各数据源的错误代码。重新生成快照：`python3 scripts/fetch_offline_data.py`。
+并在页面顶部显示各数据源的错误代码。内置封面会优先用于在线结果，断网也能秒开首页。
+重新生成快照：`python3 scripts/fetch_offline_data.py`。
+
+## 桌面调试构建（可选）
+
+```bash
+cmake -S . -B build-desktop -DPLATFORM_DESKTOP=ON -DUSE_SDL2=ON -DUSE_SYSTEM_SDL2=ON \
+      -DUSE_VULKAN=OFF -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-desktop -j
+```
+
+桌面版用于在主机外用 AddressSanitizer 验证界面流程（方向键/回车/ESC，F1/F2=Y/X，F3/F4=LB/RB）。
 
 ## 播放
 
@@ -124,7 +138,7 @@ g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
 177 项检查覆盖规则模型、导入、XPath/API 策略、剧集地址规范化、反爬检测、
 JSONPath、搜索筛选、代理与镜像。
 
-离线快照、错误代码与规则目录缓存自检（49 项）：
+离线快照、错误代码与规则目录缓存自检（51 项）：
 
 ```bash
 g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \

@@ -108,7 +108,7 @@ HintBar::HintBar() : brls::Box(brls::Axis::ROW) {
     container = new brls::Box(brls::Axis::ROW);
     container->setAlignItems(brls::AlignItems::CENTER);
     container->setJustifyContent(brls::JustifyContent::FLEX_END);
-    container->setPadding(space::xs, space::lg, space::xs, space::lg);
+    container->setPadding(space::sm, space::lg, space::sm, space::lg);
     container->setCornerRadius(shape::cornerLarge);
     container->setBackgroundColor(nvg(currentScheme().surfaceContainerHigh));
     container->setVisibility(brls::Visibility::GONE);
@@ -143,14 +143,14 @@ void HintBar::setHints(const std::vector<ButtonHint>& hints) {
 
         auto* glyph = new brls::Label();
         glyph->setText(buttonGlyph(hint.button));
-        glyph->setFontSize(26.0f);
+        glyph->setFontSize(30.0f);
         glyph->setTextColor(nvg(scheme.onPrimaryContainer));
         pill->addView(glyph);
         item->addView(pill);
 
         auto* text = new brls::Label();
         text->setText(hint.text);
-        text->setFontSize(20.0f);
+        text->setFontSize(24.0f);
         text->setTextColor(nvg(scheme.onSurface));
         text->setMarginLeft(space::xs);
         item->addView(text);
@@ -169,7 +169,7 @@ MenuTab::MenuTab() : brls::Box(brls::Axis::COLUMN) {
     this->setFocusable(true);
 
     label = new brls::Label();
-    label->setFontSize(type::titleLarge);
+    label->setFontSize(type::headlineSmall);
     this->addView(label);
 
     // MD3's tab indicator: a pill under the active tab.
@@ -618,6 +618,7 @@ void Shell::buildPages() {
 void Shell::showPage(Page page) {
     const int index = static_cast<int>(page);
     if (index < 0 || index >= static_cast<int>(pages.size())) return;
+    markStage((std::string("animes5: page-") + pageSettingValue(page)).c_str());
 
     // Hide the page that was showing, then show the new one.
     for (size_t i = 0; i < pages.size(); ++i) {
@@ -645,7 +646,7 @@ void Shell::showPage(Page page) {
     brls::View* focus = brls::Application::getCurrentFocus();
     if (focus != nullptr && !isEffectivelyVisible(focus)) focusDefault();
 
-    Logger::instance().debug("shell", std::string("page: ") + pageTitle(page));
+    Logger::instance().info("shell", std::string("page: ") + pageTitle(page));
 }
 
 void Shell::updateMenuSelection() { menuBar->setSelected(static_cast<int>(current)); }
@@ -677,6 +678,8 @@ void Shell::pushOverlay(brls::View* view) {
     for (auto* target : disabled) target->setFocusable(false);
     disabledUnderlying.push_back(std::move(disabled));
 
+    Logger::instance().info("overlay", "push depth=" + std::to_string(overlays.size() + 1));
+    markStage("animes5: overlay-push");
     this->addView(view);
     overlays.push_back(view);
     // The overlay takes the input; otherwise buttons would still reach the
@@ -703,10 +706,12 @@ void Shell::popOverlay() {
         disabledUnderlying.pop_back();
     }
 
+    Logger::instance().info("overlay", "pop depth=" + std::to_string(overlays.size()));
     // removeView queues the deletion for the end of the frame: the view may
     // still be the one running the action that asked for the close.
     this->removeView(top);
     if (focusInside || brls::Application::getCurrentFocus() == nullptr) focusDefault();
+    markStage("animes5: loop");
 }
 
 void Shell::reloadTheme(const std::string& reopenSettings) {
