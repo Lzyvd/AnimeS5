@@ -221,7 +221,9 @@ private:
     std::vector<brls::View*> pages;
     std::vector<brls::View*> overlays;
     /// Views under the overlay stack made unfocusable, to restore on close.
-    std::vector<brls::View*> disabledUnderlying;
+    /// One entry per open overlay: the focusables of the layer beneath it,
+    /// which were switched off while that overlay was on top.
+    std::vector<std::vector<brls::View*>> disabledUnderlying;
     Page current = Page::Recommend;
 
     void buildPages();

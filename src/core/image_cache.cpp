@@ -118,13 +118,18 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
 
         std::string body = download(url);
         if (body.empty() && url.find("wsrv.nl") == std::string::npos &&
+            url.find("weserv.nl") == std::string::npos &&
             url.find("bgm.tv") != std::string::npos) {
             // The direct image host is blocked on some networks; the same
-            // image through the mirror keeps the covers visible.
+            // image through an image proxy keeps the covers visible.
             const size_t scheme = url.find("://");
             const std::string withoutScheme =
                 scheme == std::string::npos ? url : url.substr(scheme + 3);
-            body = download("https://wsrv.nl/?url=" + urlEncode(withoutScheme));
+            const std::string encoded = urlEncode(withoutScheme);
+            body = download("https://wsrv.nl/?url=" + encoded + "&w=400&output=jpg");
+            if (body.empty()) {
+                body = download("https://images.weserv.nl/?url=" + encoded + "&w=400&output=jpg");
+            }
         }
         if (body.empty()) {
             Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 100));

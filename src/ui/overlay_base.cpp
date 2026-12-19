@@ -413,6 +413,11 @@ public:
             return true;
         });
 
+        auto* hints = new HintBar();
+        hints->setHints({{brls::BUTTON_A, "选择"}, {brls::BUTTON_B, "取消"},
+                         {brls::BUTTON_X, "清空"}, {brls::BUTTON_Y, "删除"}});
+        root->addView(hints);
+
         updateText();
         return root;
     }
@@ -674,6 +679,7 @@ public:
         root->addView(body);
 
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
@@ -707,6 +713,10 @@ public:
             brls::Application::popActivity(brls::TransitionAnimation::NONE);
             return true;
         });
+
+        auto* hints = new HintBar();
+        hints->setHints({{brls::BUTTON_A, "选择"}, {brls::BUTTON_B, "返回"}});
+        root->addView(hints);
         return root;
     }
 

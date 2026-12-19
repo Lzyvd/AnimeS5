@@ -56,6 +56,7 @@ void openSearchFilter(Shell* shell, const SearchFilter& initial,
 
     auto* content = overlay->content();
     auto* scroller = new brls::ScrollingFrame();
+    scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
     scroller->setGrow(1.0f);
     scroller->setWidthPercentage(100);
     auto* inner = new brls::Box(brls::Axis::COLUMN);
@@ -449,6 +450,7 @@ public:
         episodesBox->addView(header);
 
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
@@ -571,6 +573,7 @@ public:
             const Road& road = (*roads)[static_cast<size_t>(index)];
 
             auto* scroller = new brls::ScrollingFrame();
+            scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
             scroller->setGrow(1.0f);
             scroller->setWidthPercentage(100);
 

@@ -662,16 +662,20 @@ void Shell::pushOverlay(brls::View* view) {
     view->setWidthPercentage(100);
     view->setHeightPercentage(100);
 
-    // The page, menu and hints stay in the same tree, so the directional
-    // navigation would happily walk onto them while an overlay is open. Make
-    // them unfocusable for as long as any overlay is up; the original set is
-    // remembered so closing restores exactly the same controls.
+    // Directional navigation walks the whole tree, including siblings that
+    // are drawn underneath an opaque overlay. Switch off the focusables of the
+    // layer directly below this one (the page/menu for the first overlay, the
+    // previous overlay for a stacked one) and remember them for restoring.
+    std::vector<brls::View*> disabled;
     if (overlays.empty()) {
-        collectFocusable(menuBar, disabledUnderlying);
-        collectFocusable(contentArea, disabledUnderlying);
-        collectFocusable(hintBar, disabledUnderlying);
-        for (auto* target : disabledUnderlying) target->setFocusable(false);
+        collectFocusable(menuBar, disabled);
+        collectFocusable(contentArea, disabled);
+        collectFocusable(hintBar, disabled);
+    } else {
+        collectFocusable(overlays.back(), disabled);
     }
+    for (auto* target : disabled) target->setFocusable(false);
+    disabledUnderlying.push_back(std::move(disabled));
 
     this->addView(view);
     overlays.push_back(view);
@@ -694,9 +698,9 @@ void Shell::popOverlay() {
         }
     }
 
-    if (overlays.empty()) {
-        for (auto* target : disabledUnderlying) target->setFocusable(true);
-        disabledUnderlying.clear();
+    if (!disabledUnderlying.empty()) {
+        for (auto* target : disabledUnderlying.back()) target->setFocusable(true);
+        disabledUnderlying.pop_back();
     }
 
     // removeView queues the deletion for the end of the frame: the view may

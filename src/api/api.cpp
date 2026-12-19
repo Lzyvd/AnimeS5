@@ -80,7 +80,9 @@ int weekdayOf(const std::string& date) {
 std::string imageOf(const json& value) {
     auto images = value.find("images");
     if (images != value.end() && images->is_object()) {
-        for (const char* key : {"large", "common", "medium", "small"}) {
+        // 400px is sharp enough for the 232px cards and far smaller than the
+        // original upload, which matters on a console's network.
+        for (const char* key : {"common", "large", "medium", "small"}) {
             auto it = images->find(key);
             if (it != images->end() && it->is_string()) {
                 std::string url = it->get<std::string>();

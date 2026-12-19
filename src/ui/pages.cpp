@@ -68,6 +68,7 @@ private:
 /// Wraps a grid in a scrolling frame, which is what the pages need.
 brls::ScrollingFrame* makeScroller(brls::View* content) {
     auto* scroller = new brls::ScrollingFrame();
+    scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
     scroller->setGrow(1.0f);
     scroller->setWidthPercentage(100);
     scroller->setContentView(content);
@@ -789,6 +790,7 @@ public:
         built = true;
 
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
 

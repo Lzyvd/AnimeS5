@@ -171,6 +171,7 @@ private:
         }
 
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
@@ -383,6 +384,7 @@ private:
         }
 
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
@@ -541,6 +543,7 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
 
     auto* content = overlay->content();
     auto* scroller = new brls::ScrollingFrame();
+    scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
     scroller->setGrow(1.0f);
     scroller->setWidthPercentage(100);
     auto* form = new brls::Box(brls::Axis::COLUMN);
@@ -666,6 +669,7 @@ public:
         : Overlay(titleFor(id)), shell_(shell), id_(id) {
         auto* content = this->content();
         auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
         scroller->setGrow(1.0f);
         scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
