@@ -92,6 +92,29 @@ struct BangumiSearchPage {
     int rawCount = 0;
 };
 
+/// Why a page has no data: every source that was tried and the error code it
+/// answered with. The UI prints this verbatim, so a report from the console is
+/// enough to tell DNS (6) from timeouts (28) or a TLS problem (35/60).
+struct FetchReport {
+    /// One line per failed source, e.g. "api.kazumi.fyi：错误代码 6（无法解析主机）".
+    std::vector<std::string> failures;
+    /// Human readable name of the source that answered (or "离线数据").
+    std::string source;
+    /// True when the items shown come from the bundled snapshot.
+    bool offline = false;
+
+    void addFailure(const std::string& sourceName, const std::string& detail);
+    /// Joined failure lines, "；"-separated, empty when nothing failed.
+    std::string failureText() const;
+    bool hasFailures() const { return !failures.empty(); }
+};
+
+/// The result of loading the home page's popular list.
+struct PopularResult {
+    std::vector<BangumiItem> items;
+    FetchReport report;
+};
+
 /// Which Bangumi host a request goes to.
 namespace BangumiAcceleration {
 constexpr const char* kDirect = "direct";  ///< api.bgm.tv / next.bgm.tv
@@ -129,14 +152,21 @@ class BangumiApi {
 public:
     static BangumiApi& instance();
 
+    /// The home page list ("热门番组"), like Kazumi: the mirror's cached
+    /// popularity list when reachable, the official trending list or ranked
+    /// search otherwise, and the bundled snapshot when no network host works.
+    PopularResult popular(const std::string& tag, int limit = 24, int offset = 0);
+
     /// The seven lists of the weekly calendar, index 0 = Monday.
-    std::vector<std::vector<BangumiItem>> calendar();
+    std::vector<std::vector<BangumiItem>> calendar(FetchReport* report = nullptr);
 
     /// The same calendar for a season ("2026Q4"), for switching seasons.
-    std::vector<std::vector<BangumiItem>> calendarBySeason(const std::string& season);
+    std::vector<std::vector<BangumiItem>> calendarBySeason(const std::string& season,
+                                                           FetchReport* report = nullptr);
 
     /// The trending list that backs the recommend page.
-    std::vector<BangumiItem> trends(int limit = 24, int offset = 0, int type = 2);
+    std::vector<BangumiItem> trends(int limit = 24, int offset = 0, int type = 2,
+                                    FetchReport* report = nullptr);
 
     /// The cached popularity list the mirror serves.
     std::vector<BangumiItem> mirrorPopular(const std::string& tag = "", int limit = 24,
@@ -145,9 +175,10 @@ public:
     /// Ranked list by tag, the "番剧目录" view.
     std::vector<BangumiItem> byTag(const std::string& tag, int rank = 2);
 
-    BangumiSearchPage search(const SearchFilter& filter, int limit = 20, int offset = 0);
+    BangumiSearchPage search(const SearchFilter& filter, int limit = 20, int offset = 0,
+                             FetchReport* report = nullptr);
     /// Looks a subject up by its numeric id.
-    bool subject(int id, BangumiItem& out);
+    bool subject(int id, BangumiItem& out, FetchReport* report = nullptr);
     std::vector<EpisodeItem> episodes(int subjectId);
     std::vector<PersonItem> characters(int subjectId);
     std::vector<PersonItem> staff(int subjectId);
@@ -229,15 +260,17 @@ public:
 
 /// Which host the rule repository is read from.
 namespace RulesMirror {
-constexpr const char* kGithub = "github";  ///< raw.githubusercontent.com
-constexpr const char* kJsDelivr = "jsdelivr"; ///< cdn.jsdelivr.net (reachable behind the GFW)
-constexpr const char* kFastly = "fastly";  ///< fastly.jsdelivr.net
-constexpr const char* kGhProxy = "ghproxy";///< gh-proxy.org
-constexpr const char* kGhFast = "ghfast";  ///< ghfast.top
-constexpr const char* kGitCode = "gitcode";///< raw.gitcode.com
+constexpr const char* kGithub = "github";       ///< raw.githubusercontent.com
+constexpr const char* kJsDelivr = "jsdelivr";   ///< cdn.jsdelivr.net
+constexpr const char* kFastly = "fastly";       ///< fastly.jsdelivr.net
+constexpr const char* kGhProxy = "ghproxy";     ///< gh-proxy.org (Kazumi's default)
+constexpr const char* kGhProxyCom = "ghproxycom";  ///< gh-proxy.com
+constexpr const char* kGhProxyNet = "ghproxynet";  ///< ghproxy.net
+constexpr const char* kGhFast = "ghfast";       ///< ghfast.top
+constexpr const char* kGitCode = "gitcode";     ///< raw.gitcode.com
 /// Base URL of a mirror, with a trailing slash.
 std::string baseUrl(const std::string& mirror);
-/// Every mirror the settings page offers, as (id, label) pairs.
+/// Every mirror the settings page offers, as (id, label) pairs, in fallback order.
 std::vector<std::pair<std::string, std::string>> options();
 }  // namespace RulesMirror
 
@@ -252,8 +285,11 @@ public:
     /// when the URL is not usable (a GitHub web page, a query string, …).
     bool setCustomRepository(const std::string& url, std::string& error);
 
-    /// Downloads the catalogue. Returns false and fills `error` on failure.
+    /// Downloads the catalogue and caches it on disk for offline use. Returns
+    /// false and fills `error` (with every mirror's error code) on failure.
     bool fetchCatalog(std::vector<RuleCatalogEntry>& out, std::string& error);
+    /// Reads the last successfully downloaded catalogue, if any.
+    bool loadCachedCatalog(std::vector<RuleCatalogEntry>& out) const;
     /// Downloads one rule by name.
     bool fetchRule(const std::string& name, Plugin& out, std::string& error);
 

@@ -1261,7 +1261,7 @@ std::string defaultExecutor(const PreparedRuleRequest& request, const Plugin& pl
     if (!response.error.empty()) {
         error.kind = RuleErrorKind::Network;
         error.pluginName = plugin.name;
-        error.message = response.error;
+        error.message = response.errorSummary();
         return "";
     }
     // Protected sites commonly answer a challenge with 403/429/503, so the body

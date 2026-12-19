@@ -166,6 +166,7 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     HttpResponse response;
     if (request.url.empty()) {
         response.error = "empty url";
+        response.code = -1;
         return response;
     }
 
@@ -184,6 +185,7 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     CURL* curl = curl_easy_init();
     if (curl == nullptr) {
         response.error = "curl init failed";
+        response.code = -2;
         return response;
     }
 
@@ -294,6 +296,7 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     const CURLcode code = curl_easy_perform(curl);
 
     if (code != CURLE_OK) {
+        response.code = static_cast<int>(code);
         response.error = errorBuffer[0] != '\0' ? errorBuffer : curl_easy_strerror(code);
         if (progressState.aborted.load()) response.error = "aborted";
     }
@@ -612,6 +615,56 @@ std::string toUtf8(const std::string& bytes, const std::string& charset) {
     }
     iconv_close(handle);
     return out;
+}
+
+
+std::string curlErrorText(int code) {
+    switch (code) {
+        case 1: return "不支持的协议";
+        case 3: return "URL 格式错误";
+        case 5: return "无法解析代理主机";
+        case 6: return "无法解析主机";
+        case 7: return "无法连接服务器";
+        case 8: return "服务器响应异常";
+        case 12: return "连接超时";
+        case 18: return "传输数据不完整";
+        case 23: return "写入数据失败";
+        case 27: return "内存分配失败";
+        case 28: return "请求超时";
+        case 35: return "TLS 握手失败";
+        case 51: return "证书校验失败";
+        case 52: return "服务器未返回数据";
+        case 55: return "网络发送失败";
+        case 56: return "接收数据失败";
+        case 58: return "本地证书错误";
+        case 60: return "证书校验失败";
+        case 77: return "CA 证书文件错误";
+        case 90: return "证书名称不匹配";
+        case -1: return "请求地址为空";
+        case -2: return "网络模块初始化失败";
+        default: return "网络错误";
+    }
+}
+
+std::string HttpResponse::errorCodeText() const {
+    if (code > 0) {
+        return "错误代码 " + std::to_string(code) + "（" + curlErrorText(code) + "）";
+    }
+    if (code < 0) return "错误代码 " + std::to_string(code) + "（" + curlErrorText(code) + "）";
+    if (status >= 300) return "HTTP " + std::to_string(status);
+    if (!error.empty()) {
+        if (error == "aborted") return "错误代码 42（请求已取消）";
+        return "错误代码 0（" + error + "）";
+    }
+    return "";
+}
+
+std::string HttpResponse::errorSummary() const {
+    const std::string label = errorCodeText();
+    if (!error.empty() && label.find(error) == std::string::npos) {
+        return label.empty() ? error : label + " " + error;
+    }
+    return label;
 }
 
 }  // namespace animes5

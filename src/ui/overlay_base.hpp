@@ -55,7 +55,7 @@ void pickValue(const std::string& title, const std::vector<std::string>& labels,
                const std::vector<std::string>& values, const std::string& currentValue,
                const std::function<void(const std::string&)>& onPick);
 
-/// Opens the console's text input and reports what was entered. `initial` is
+/// Opens the on-screen keyboard and reports what was entered. `initial` is
 /// pre-filled; `onDone` is not called when the user cancels.
 void promptText(const std::string& title, const std::string& initial,
                 const std::function<void(const std::string&)>& onDone,

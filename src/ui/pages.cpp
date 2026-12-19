@@ -16,6 +16,7 @@
 #include "../core/collect.hpp"
 #include "../core/image_cache.hpp"
 #include "../core/logger.hpp"
+#include "../core/offline.hpp"
 #include "../core/store.hpp"
 #include "../core/util.hpp"
 #include "../rule/rule_engine.hpp"
@@ -113,7 +114,8 @@ brls::View* makeLoading() {
 
 // ------------------------------------------------------------ recommend ---
 
-/// 推荐：Bangumi 热度榜，默认启动页。
+/// 推荐：与 Kazumi 相同的「热门番组」——镜像的缓存热门榜，失败时依次
+/// 回退官方接口与内置离线快照，并在页面上给出每个数据源的错误代码。
 class RecommendPage : public ShellPage {
 public:
     ~RecommendPage() override { alive->store(false); }
@@ -126,9 +128,33 @@ public:
         built = true;
 
         header = new SectionHeader();
-        header->setTitle("热度榜");
-        header->setSubtitle("Bangumi 番剧趋势");
+        header->setTitle("热门番组");
+        header->setSubtitle("与 Kazumi 相同的 Bangumi 热门榜单");
         this->addView(header);
+
+        tagLabels = {"全部", "奇幻", "战斗", "恋爱", "校园", "日常", "原创", "科幻",
+                     "百合", "悬疑", "穿越", "喜剧"};
+        std::vector<bool> tagSelected(tagLabels.size(), false);
+        tagSelected[0] = true;
+        tagRow = new ChipRow();
+        tagRow->setChips(tagLabels, tagSelected);
+        tagRow->setSelectCallback([this](int index, bool) {
+            for (int i = 0; i < static_cast<int>(tagLabels.size()); ++i) {
+                tagRow->setSelected(i, i == index);
+            }
+            currentTag = index <= 0 ? "" : tagLabels[static_cast<size_t>(index)];
+            items.clear();
+            offset = 0;
+            load();
+        });
+        this->addView(tagRow);
+
+        notice = new brls::Label();
+        notice->setFontSize(type::bodySmall);
+        notice->setTextColor(nvgColor(currentScheme().error));
+        notice->setMarginBottom(space::xs);
+        notice->setVisibility(brls::Visibility::GONE);
+        this->addView(notice);
 
         body = new brls::Box(brls::Axis::COLUMN);
         body->setGrow(1.0f);
@@ -159,53 +185,79 @@ public:
 private:
     Shell* shell_ = nullptr;
     SectionHeader* header = nullptr;
+    ChipRow* tagRow = nullptr;
+    brls::Label* notice = nullptr;
     brls::Box* body = nullptr;
+    std::vector<std::string> tagLabels;
+    std::string currentTag;
     std::vector<BangumiItem> items;
+    FetchReport report;
     int offset = 0;
+    int generation = 0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     bool loading = false;
 
-    void load(bool append = false) {
-        if (loading) return;
+    void load() {
         loading = true;
-        if (!append) {
-            body->clearViews();
-            body->addView(makeLoading());
-        }
+        const int gen = ++generation;
+        body->clearViews();
+        body->addView(makeLoading());
+        notice->setVisibility(brls::Visibility::GONE);
 
-        const int currentOffset = append ? offset : 0;
+        const int currentOffset = offset;
+        const std::string tag = currentTag;
         auto aliveFlag = alive;
-        ThreadPool::instance().postThen<std::vector<BangumiItem>>([currentOffset]() {
-            // trends() tries the configured side first and falls back to the
-            // other host, so the page loads whichever one is reachable.
-            return BangumiApi::instance().trends(24, currentOffset);
-        },
-            [this, aliveFlag, append](std::vector<BangumiItem> result) {
-            brls::sync([this, aliveFlag, append, result = std::move(result)]() {
-                if (!aliveFlag->load()) return;
-                loading = false;
-                if (!append) items.clear();
-                // The mirror can repeat an entry across pages; keep the list unique.
-                for (const auto& item : result) {
-                    const bool known = std::any_of(items.begin(), items.end(),
-                                                   [&item](const BangumiItem& existing) {
-                                                       return existing.id == item.id;
-                                                   });
-                    if (!known) items.push_back(item);
-                }
-                offset = static_cast<int>(items.size());
-                render();
+        ThreadPool::instance().postThen<PopularResult>(
+            [tag, currentOffset]() {
+                return BangumiApi::instance().popular(tag, 24, currentOffset);
+            },
+            [this, aliveFlag, currentOffset, gen](PopularResult result) {
+                brls::sync([this, aliveFlag, currentOffset, gen, result = std::move(result)]() {
+                    if (!aliveFlag->load()) return;
+                    // A newer tag or refresh makes this answer stale.
+                    if (gen != generation) return;
+                    loading = false;
+                    report = result.report;
+                    if (currentOffset == 0) items.clear();
+                    // The mirror can repeat an entry across pages; keep the list unique.
+                    for (const auto& item : result.items) {
+                        const bool known = std::any_of(items.begin(), items.end(),
+                                                       [&item](const BangumiItem& existing) {
+                                                           return existing.id == item.id;
+                                                       });
+                        if (!known) items.push_back(item);
+                    }
+                    if (!items.empty()) offset = static_cast<int>(items.size());
+                    render();
+                });
             });
-        });
     }
 
     void render() {
         body->clearViews();
+        if (report.hasFailures()) {
+            const std::string text =
+                report.offline
+                    ? ("当前显示内置离线榜单（" + OfflineData::generatedAt() +
+                       "）。网络加载失败：" + report.failureText())
+                    : ("部分数据源失败：" + report.failureText());
+            notice->setText(utf8Truncate(text, 120));
+            notice->setVisibility(brls::Visibility::VISIBLE);
+        } else {
+            notice->setVisibility(brls::Visibility::GONE);
+        }
+
         if (items.empty()) {
             auto* empty = new EmptyState();
-            empty->setTitle("无法加载热度榜");
-            empty->setMessage("请检查网络连接，或在设置中切换番剧条目加速方式。");
-            empty->setRetry([this]() { load(); });
+            empty->setTitle("无法加载首页");
+            const std::string detail =
+                report.hasFailures() ? report.failureText() : "没有获取到番剧数据";
+            empty->setMessage("网络加载失败，错误代码：" + utf8Truncate(detail, 150));
+            empty->setRetry([this]() {
+                items.clear();
+                offset = 0;
+                load();
+            });
             body->addView(empty);
             return;
         }
@@ -283,6 +335,13 @@ public:
         summaryLabel->setVisibility(brls::Visibility::GONE);
         this->addView(summaryLabel);
 
+        notice = new brls::Label();
+        notice->setFontSize(type::bodySmall);
+        notice->setTextColor(nvgColor(currentScheme().error));
+        notice->setMarginBottom(space::xs);
+        notice->setVisibility(brls::Visibility::GONE);
+        this->addView(notice);
+
         body = new brls::Box(brls::Axis::COLUMN);
         body->setGrow(1.0f);
         body->setWidthPercentage(100);
@@ -322,7 +381,9 @@ private:
     brls::Label* keywordLabel = nullptr;
     brls::Label* filterLabel = nullptr;
     brls::Label* summaryLabel = nullptr;
+    brls::Label* notice = nullptr;
     brls::Box* body = nullptr;
+    FetchReport lastReport;
     SearchFilter filter;
     std::vector<BangumiItem> items;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
@@ -361,34 +422,52 @@ private:
     }
 
     void runSearch() {
-        if (loading) return;
         loading = true;
         body->clearViews();
         body->addView(makeLoading());
+        notice->setVisibility(brls::Visibility::GONE);
 
         const SearchFilter current = filter;
         const unsigned long long generation = ++searchGeneration;
         auto aliveFlag = alive;
-        ThreadPool::instance().postThen<BangumiSearchPage>(
-            [current]() { return BangumiApi::instance().search(current, 20, 0); },
-            [this, aliveFlag, generation](BangumiSearchPage page) {
-                brls::sync([this, aliveFlag, generation, page = std::move(page)]() {
-                    if (!aliveFlag->load()) return;
-                    // A cleared or newer search makes this answer stale.
-                    if (generation != searchGeneration) return;
-                    loading = false;
-                    items = page.items;
-                    render();
+        ThreadPool::instance()
+            .postThen<std::pair<BangumiSearchPage, FetchReport>>(
+                [current]() {
+                    FetchReport report;
+                    BangumiSearchPage page = BangumiApi::instance().search(current, 20, 0, &report);
+                    return std::make_pair(std::move(page), std::move(report));
+                },
+                [this, aliveFlag, generation](std::pair<BangumiSearchPage, FetchReport> outcome) {
+                    brls::sync([this, aliveFlag, generation, outcome = std::move(outcome)]() {
+                        if (!aliveFlag->load()) return;
+                        // A cleared or newer search makes this answer stale.
+                        if (generation != searchGeneration) return;
+                        loading = false;
+                        lastReport = outcome.second;
+                        items = outcome.first.items;
+                        render();
+                    });
                 });
-            });
     }
 
     void render() {
         body->clearViews();
+        if (lastReport.hasFailures()) {
+            const std::string text = "网络加载失败：" + lastReport.failureText();
+            notice->setText(utf8Truncate(text, 120));
+            notice->setVisibility(brls::Visibility::VISIBLE);
+        } else {
+            notice->setVisibility(brls::Visibility::GONE);
+        }
         if (items.empty()) {
             auto* empty = new EmptyState();
             empty->setTitle("没有找到番剧");
-            empty->setMessage("换个关键词，或者放宽筛选条件。");
+            std::string message = "换个关键词，或者放宽筛选条件。";
+            if (lastReport.hasFailures()) {
+                message = "错误代码：" + utf8Truncate(lastReport.failureText(), 150) +
+                          "（已使用" + lastReport.source + "检索）";
+            }
+            empty->setMessage(message);
             body->addView(empty);
             return;
         }
@@ -422,6 +501,13 @@ public:
                              {true, false, false, false, false, false, false});
         weekdayRow->setSelectCallback([this](int index, bool) { selectWeekday(index); });
         this->addView(weekdayRow);
+
+        notice = new brls::Label();
+        notice->setFontSize(type::bodySmall);
+        notice->setTextColor(nvgColor(currentScheme().error));
+        notice->setMarginBottom(space::xs);
+        notice->setVisibility(brls::Visibility::GONE);
+        this->addView(notice);
 
         body = new brls::Box(brls::Axis::COLUMN);
         body->setGrow(1.0f);
@@ -467,34 +553,45 @@ private:
     Shell* shell_ = nullptr;
     SectionHeader* header = nullptr;
     ChipRow* weekdayRow = nullptr;
+    brls::Label* notice = nullptr;
+    FetchReport report;
     brls::Box* body = nullptr;
     std::vector<std::vector<BangumiItem>> week;
     std::string season;  ///< empty means "this week"
     int selectedDay = 0;
+    int generation = 0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     bool loading = false;
 
     void load() {
-        if (loading) return;
         loading = true;
+        const int gen = ++generation;
         body->clearViews();
         body->addView(makeLoading());
+        notice->setVisibility(brls::Visibility::GONE);
 
         const std::string currentSeason = season;
         auto aliveFlag = alive;
         ThreadPool::instance()
-            .postThen<std::vector<std::vector<BangumiItem>>>([currentSeason]() {
-                if (currentSeason.empty()) return BangumiApi::instance().calendar();
-                return BangumiApi::instance().calendarBySeason(currentSeason);
-            },
-            [this, aliveFlag](std::vector<std::vector<BangumiItem>> result) {
-                brls::sync([this, aliveFlag, result = std::move(result)]() {
-                    if (!aliveFlag->load()) return;
-                    loading = false;
-                    week = result;
-                    render();
+            .postThen<std::pair<std::vector<std::vector<BangumiItem>>, FetchReport>>(
+                [currentSeason]() {
+                    FetchReport fetched;
+                    std::vector<std::vector<BangumiItem>> result =
+                        currentSeason.empty()
+                            ? BangumiApi::instance().calendar(&fetched)
+                            : BangumiApi::instance().calendarBySeason(currentSeason, &fetched);
+                    return std::make_pair(std::move(result), std::move(fetched));
+                },
+                [this, aliveFlag, gen](std::pair<std::vector<std::vector<BangumiItem>>, FetchReport> outcome) {
+                    brls::sync([this, aliveFlag, gen, outcome = std::move(outcome)]() {
+                        if (!aliveFlag->load()) return;
+                        if (gen != generation) return;
+                        loading = false;
+                        week = outcome.first;
+                        report = outcome.second;
+                        render();
+                    });
                 });
-            });
     }
 
     void selectWeekday(int index) {
@@ -527,13 +624,35 @@ private:
 
     void render() {
         body->clearViews();
+        if (report.hasFailures()) {
+            const std::string text =
+                report.offline
+                    ? ("当前显示内置离线时间表（" + OfflineData::generatedAt() +
+                       "）。网络加载失败：" + report.failureText())
+                    : ("部分数据源失败：" + report.failureText());
+            notice->setText(utf8Truncate(text, 120));
+            notice->setVisibility(brls::Visibility::VISIBLE);
+        } else {
+            notice->setVisibility(brls::Visibility::GONE);
+        }
+
         const std::vector<BangumiItem>& day =
             selectedDay < static_cast<int>(week.size()) ? week[static_cast<size_t>(selectedDay)]
                                                         : std::vector<BangumiItem>();
+        bool anyDay = false;
+        for (const auto& entries : week) anyDay = anyDay || !entries.empty();
         if (day.empty()) {
             auto* empty = new EmptyState();
-            empty->setTitle("这一天没有番剧");
-            empty->setMessage("切换到其他星期，或者换一个季度。");
+            if (!anyDay) {
+                empty->setTitle("无法加载时间表");
+                const std::string detail =
+                    report.hasFailures() ? report.failureText() : "没有获取到番剧数据";
+                empty->setMessage("网络加载失败，错误代码：" + utf8Truncate(detail, 150));
+                empty->setRetry([this]() { load(); });
+            } else {
+                empty->setTitle("这一天没有番剧");
+                empty->setMessage("切换到其他星期，或者换一个季度。");
+            }
             body->addView(empty);
             return;
         }
@@ -653,13 +772,7 @@ private:
             item.score = entry.score;
             items.push_back(item);
         }
-        fillGrid(grid, items, 6, [this](const BangumiItem& item) {
-            // A collected title may not be in the current list; fetch it so the
-            // detail page has the full record.
-            BangumiItem full = item;
-            if (!BangumiApi::instance().subject(item.id, full)) full = item;
-            openDetail(shell_, full);
-        });
+        fillGrid(grid, items, 6, [this](const BangumiItem& item) { openDetail(shell_, item); });
         body->addView(makeScroller(grid));
     }
 };

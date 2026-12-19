@@ -25,11 +25,23 @@ struct HttpResponse {
     std::string contentType;
     std::map<std::string, std::string> headers;  ///< lower-cased keys
     std::string error;      ///< transport error, empty on success
+    /// libcurl result code (CURLE_*), 0 on success, negative for local
+    /// validation errors (empty url, curl init failed).
+    int code = 0;
     double elapsed = 0.0;   ///< seconds
 
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
     std::string header(const std::string& name) const;
+
+    /// A short, user-facing code such as "错误代码 6（无法解析主机）" or
+    /// "HTTP 404", so a failure on the console can be reported verbatim.
+    std::string errorCodeText() const;
+    /// errorCodeText() followed by the transport detail when there is one.
+    std::string errorSummary() const;
 };
+
+/// Human readable Chinese label for a libcurl error code.
+std::string curlErrorText(int code);
 
 /// Progress callback: returns false to abort the transfer.
 using HttpProgress = std::function<bool(size_t downloaded, size_t total)>;

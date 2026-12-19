@@ -10,7 +10,7 @@
   "conceptId": "99505",
   "contentBadgeType": 2,
   "contentId": "UP9000-PPSA99505_00-ANIMES5000000001",
-  "contentVersion": "01.006.000",
+  "contentVersion": "01.007.000",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [
@@ -28,7 +28,7 @@
       "titleName": "AnimeS5"
     }
   },
-  "masterVersion": "01.06",
+  "masterVersion": "01.07",
   "pubtools": {
     "creationDate": "2026-01-01 00:00:00",
     "loudnessSnd0": "-28.00",

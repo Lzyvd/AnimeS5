@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <set>
 
 #include <borealis/core/input.hpp>
 #include <borealis/core/thread.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/dialog.hpp>
 
+#include "../api/api.hpp"
 #include "../core/collect.hpp"
 #include "../core/image_cache.hpp"
 #include "../core/logger.hpp"
@@ -23,6 +25,279 @@ namespace {
 
 // ----------------------------------------------------------- rule manager ---
 
+/// First visible, focusable view in a subtree (containers yield to children).
+brls::View* firstFocusableIn(brls::View* view) {
+    if (view == nullptr || view->getVisibility() != brls::Visibility::VISIBLE) return nullptr;
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (auto* child : box->getChildren()) {
+            if (auto* found = firstFocusableIn(child)) return found;
+        }
+    }
+    if (view->isFocusable()) return view;
+    return nullptr;
+}
+
+/// The import page: the rule repository's catalogue, one row per rule. The
+/// rule is downloaded and installed only when its row is activated, so the
+/// user picks what to import instead of pulling the whole repository.
+class RuleCatalogOverlay : public Overlay {
+public:
+    explicit RuleCatalogOverlay(Shell* shell) : Overlay("导入规则"), shell_(shell) {
+        auto* content = this->content();
+
+        info = new brls::Label();
+        info->setFontSize(type::bodySmall);
+        info->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+        info->setMarginBottom(space::sm);
+        info->setText("正在获取规则仓库目录…");
+        content->addView(info);
+
+        listBox = new brls::Box(brls::Axis::COLUMN);
+        listBox->setGrow(1.0f);
+        listBox->setWidthPercentage(100);
+        content->addView(listBox);
+
+        this->registerAction("刷新列表", brls::BUTTON_Y, [this](brls::View*) {
+            load();
+            return true;
+        });
+
+        showLoading("正在获取规则仓库目录…");
+        load();
+    }
+
+    ~RuleCatalogOverlay() override { alive->store(false); }
+
+private:
+    Shell* shell_ = nullptr;
+    brls::Label* info = nullptr;
+    brls::Box* listBox = nullptr;
+    std::vector<RuleCatalogEntry> entries;
+    std::vector<brls::View*> rowViews;
+    std::vector<brls::Label*> statusLabels;
+    std::set<std::string> installing;
+    std::string loadError;
+    bool loading = false;
+    bool cachedOnly = false;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
+    void showLoading(const std::string& text) {
+        listBox->clearViews();
+        rowViews.clear();
+        statusLabels.clear();
+        listBox->addView(makeLoading(text));
+    }
+
+    void load() {
+        if (loading) return;
+        loading = true;
+        loadError.clear();
+        cachedOnly = false;
+        info->setText("正在获取规则仓库目录…");
+        info->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+        showLoading("正在获取规则仓库目录…");
+
+        auto aliveFlag = alive;
+        ThreadPool::instance().post([this, aliveFlag]() {
+            std::vector<RuleCatalogEntry> fetched;
+            std::string error;
+            const bool ok = RulesRepositoryClient::instance().fetchCatalog(fetched, error);
+            bool fromCache = false;
+            if (!ok) {
+                fromCache = RulesRepositoryClient::instance().loadCachedCatalog(fetched);
+            }
+            brls::sync([this, aliveFlag, fetched = std::move(fetched), error, ok, fromCache]() {
+                if (!aliveFlag->load()) return;
+                loading = false;
+                entries = fetched;
+                if (!ok) {
+                    loadError = error;
+                    cachedOnly = fromCache;
+                }
+                render();
+            });
+        });
+    }
+
+    std::string statusText(const RuleCatalogEntry& entry) const {
+        if (installing.count(entry.name)) return "下载中…";
+        Plugin existing;
+        if (PluginRepository::instance().find(entry.name, existing)) {
+            if (!entry.version.empty() && existing.version != entry.version) return "更新";
+            return "已安装 · 重新导入";
+        }
+        return "导入";
+    }
+
+    void refreshStatus(size_t index) {
+        if (index >= statusLabels.size() || index >= entries.size()) return;
+        const RuleCatalogEntry& entry = entries[index];
+        const bool busy = installing.count(entry.name) != 0;
+        const bool installed = PluginRepository::instance().exists(entry.name);
+        statusLabels[index]->setText(statusText(entry));
+        statusLabels[index]->setTextColor(nvgColor(busy ? currentScheme().tertiary
+                                                          : (installed ? currentScheme().onSurfaceVariant
+                                                                       : currentScheme().primary)));
+    }
+
+    void render() {
+        listBox->clearViews();
+        rowViews.clear();
+        statusLabels.clear();
+
+        const Md3Scheme scheme = currentScheme();
+        if (!loadError.empty()) {
+            const std::string text =
+                (cachedOnly ? "规则仓库暂时无法访问，显示上次缓存的目录。错误代码："
+                            : "无法访问规则仓库。错误代码：") +
+                loadError;
+            info->setText(utf8Truncate(text, 150));
+            info->setTextColor(nvgColor(scheme.error));
+        } else {
+            info->setText("规则仓库（KazumiRules）· 共 " + std::to_string(entries.size()) +
+                          " 条 · 选中条目后才下载对应规则");
+            info->setTextColor(nvgColor(scheme.onSurfaceVariant));
+        }
+
+        if (entries.empty()) {
+            auto* empty = new EmptyState();
+            empty->setTitle("无法获取规则列表");
+            empty->setMessage(loadError.empty() ? "规则仓库没有返回任何规则"
+                                                : "错误代码：" + utf8Truncate(loadError, 150));
+            empty->setRetry([this]() { load(); });
+            listBox->addView(empty);
+            focusListIfNeeded();
+            return;
+        }
+
+        auto* scroller = new brls::ScrollingFrame();
+        scroller->setGrow(1.0f);
+        scroller->setWidthPercentage(100);
+        auto* list = new brls::Box(brls::Axis::COLUMN);
+        list->setWidthPercentage(100);
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const RuleCatalogEntry& entry = entries[i];
+            const bool installed = PluginRepository::instance().exists(entry.name);
+
+            auto* row = new brls::Box(brls::Axis::ROW);
+            row->setWidthPercentage(100);
+            row->setAlignItems(brls::AlignItems::CENTER);
+            row->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+            row->setPadding(space::sm, space::lg, space::sm, space::lg);
+            row->setMarginBottom(space::xs);
+            row->setCornerRadius(shape::cornerLarge);
+            row->setBackgroundColor(nvgColor(installed ? scheme.surfaceContainer
+                                                       : scheme.surfaceContainerLow));
+            row->setFocusable(true);
+
+            auto* left = new brls::Box(brls::Axis::COLUMN);
+            auto* name = new brls::Label();
+            name->setText(entry.name);
+            name->setFontSize(type::titleMedium);
+            name->setTextColor(nvgColor(scheme.onSurface));
+            left->addView(name);
+
+            std::string subtitle = "v" + entry.version;
+            if (!entry.author.empty()) subtitle = entry.author + " · " + subtitle;
+            if (entry.lastUpdate > 0) subtitle += " · 更新于 " + formatDate(entry.lastUpdate);
+            if (entry.antiCrawlerEnabled) subtitle += " · 含验证";
+            auto* detail = new brls::Label();
+            detail->setText(subtitle);
+            detail->setFontSize(type::bodySmall);
+            detail->setTextColor(nvgColor(scheme.onSurfaceVariant));
+            left->addView(detail);
+            row->addView(left);
+
+            auto* state = new brls::Label();
+            state->setFontSize(type::labelLarge);
+            row->addView(state);
+            statusLabels.push_back(state);
+
+            const size_t index = i;
+            row->registerClickAction([this, index](brls::View*) {
+                installAt(index);
+                return true;
+            });
+            rowViews.push_back(row);
+            list->addView(row);
+        }
+
+        scroller->setContentView(list);
+        listBox->addView(scroller);
+        for (size_t i = 0; i < entries.size(); ++i) refreshStatus(i);
+        focusListIfNeeded();
+    }
+
+    /// The focus sits on the overlay itself while the catalogue is loading;
+    /// once rows exist it has to move onto the first one or navigation would
+    /// have nowhere to go.
+    void focusListIfNeeded() {
+        brls::View* current = brls::Application::getCurrentFocus();
+        for (brls::View* view = current; view != nullptr; view = view->getParent()) {
+            if (view == listBox) return;
+        }
+        if (auto* target = firstFocusableIn(listBox)) {
+            brls::Application::giveFocus(target);
+        }
+    }
+
+    void installAt(size_t index) {
+        if (index >= entries.size()) return;
+        const RuleCatalogEntry entry = entries[index];
+        if (installing.count(entry.name)) return;
+        installing.insert(entry.name);
+        refreshStatus(index);
+
+        auto aliveFlag = alive;
+        const std::string name = entry.name;
+        ThreadPool::instance().post([this, aliveFlag, name, index]() {
+            Plugin plugin;
+            std::string error;
+            const bool ok = RulesRepositoryClient::instance().fetchRule(name, plugin, error);
+            int updated = 0;
+            if (ok) {
+                PluginRepository::instance().upsert({plugin}, nullptr, &updated);
+            }
+            brls::sync([this, aliveFlag, name, index, ok, error, updated]() {
+                if (!aliveFlag->load()) return;
+                installing.erase(name);
+                if (ok) {
+                    brls::Application::notify((updated > 0 ? "已更新「" : "已导入「") + name + "」");
+                    Logger::instance().info("rules", "imported " + name + " v" + pluginVersion(name));
+                } else {
+                    Logger::instance().warn("rules", "import " + name + " failed: " + error);
+                    brls::Application::notify("导入失败：" + utf8Truncate(error, 110));
+                }
+                // The list may have been re-rendered while the download ran,
+                // so find the row again by name rather than trusting the index.
+                for (size_t i = 0; i < entries.size(); ++i) {
+                    if (entries[i].name == name) {
+                        refreshStatus(i);
+                        break;
+                    }
+                }
+            });
+        });
+    }
+
+    std::string pluginVersion(const std::string& name) const {
+        Plugin plugin;
+        if (PluginRepository::instance().find(name, plugin)) return plugin.version;
+        return "";
+    }
+};
+
+void openRuleCatalogOverlay(Shell* shell, std::function<void()> onClosed) {
+    if (shell == nullptr) return;
+    auto* overlay = new RuleCatalogOverlay(shell);
+    overlay->setCloseCallback([shell, onClosed]() {
+        shell->popOverlay();
+        if (onClosed) onClosed();
+    });
+    shell->pushOverlay(overlay);
+}
+
 class RuleManagerOverlay : public Overlay {
 public:
     ~RuleManagerOverlay() override { alive->store(false); }
@@ -32,7 +307,7 @@ public:
 
         auto* header = new SectionHeader();
         header->setTitle("视频源规则");
-        header->setAction("从仓库更新", [this]() { updateFromRepository(); });
+        header->setAction("全部更新", [this]() { updateFromRepository(); });
         content->addView(header);
 
         // The actions a rule manager needs: import, add, repository settings.
@@ -51,7 +326,7 @@ public:
             });
             actions->addView(button);
         };
-        addButton("导入规则", [this]() { importRules(); });
+        addButton("导入规则", [this]() { openImportPicker(); });
         addButton("新建规则", [this]() { openRuleEditorOverlay(shell_, nullptr); });
         addButton("规则仓库", [this]() { editRepository(); });
         content->addView(actions);
@@ -101,8 +376,8 @@ private:
         if (rules.empty()) {
             auto* empty = new EmptyState();
             empty->setTitle("还没有规则");
-            empty->setMessage("按「从仓库更新」下载 Kazumi 规则仓库，或按「导入规则」粘贴规则。");
-            empty->setRetry([this]() { updateFromRepository(); });
+            empty->setMessage("按「导入规则」从 Kazumi 规则仓库挑选要安装的规则，或按「全部更新」下载全部规则。");
+            empty->setRetry([this]() { openImportPicker(); });
             listBox->addView(empty);
             return;
         }
@@ -203,21 +478,12 @@ private:
         dialog->open();
     }
 
-    void importRules() {
-        promptText("导入规则", "", [this](const std::string& text) {
-            // The dialog is long-lived: the result arrives after it closed.
-            const PluginImportResult result = parsePluginImport(text);
-            if (!result.ok()) {
-                std::string message = "导入失败";
-                if (!result.failures.empty()) message += "：" + result.failures.front();
-                brls::Application::notify(message);
-                return;
-            }
-            int added = 0;
-            int updated = 0;
-            PluginRepository::instance().upsert(result.plugins, &added, &updated);
-            brls::Application::notify("导入成功：新增 " + std::to_string(added) + " 条，更新 " +
-                                      std::to_string(updated) + " 条");
+    void openImportPicker() {
+        auto aliveFlag = alive;
+        openRuleCatalogOverlay(shell_, [this, aliveFlag]() {
+            if (!aliveFlag->load()) return;
+            pendingFocus = std::min(focusedIndex, static_cast<int>(rules.size()) - 1);
+            if (pendingFocus < 0) pendingFocus = 0;
             render();
         });
     }
@@ -361,6 +627,35 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin) {
 // --------------------------------------------------------------- settings ---
 
 namespace {
+
+/// A focusable card: text-heavy pages use these so the scrolling frame has
+/// something to move the focus (and therefore the scroll offset) between.
+brls::Box* makeInfoCard(const std::string& title, const std::string& body, bool accent = false) {
+    const Md3Scheme scheme = currentScheme();
+    auto* card = new brls::Box(brls::Axis::COLUMN);
+    card->setWidthPercentage(100);
+    card->setPadding(space::md, space::lg, space::md, space::lg);
+    card->setMarginBottom(space::sm);
+    card->setCornerRadius(shape::cornerLarge);
+    card->setBackgroundColor(nvgColor(accent ? scheme.primaryContainer : scheme.surfaceContainer));
+    card->setFocusable(true);
+    if (!title.empty()) {
+        auto* titleLabel = new brls::Label();
+        titleLabel->setText(title);
+        titleLabel->setFontSize(type::titleLarge);
+        titleLabel->setTextColor(nvgColor(accent ? scheme.onPrimaryContainer : scheme.onSurface));
+        card->addView(titleLabel);
+    }
+    if (!body.empty()) {
+        auto* bodyLabel = new brls::Label();
+        bodyLabel->setText(body);
+        bodyLabel->setFontSize(type::bodyMedium);
+        bodyLabel->setTextColor(nvgColor(accent ? scheme.onPrimaryContainer : scheme.onSurfaceVariant));
+        bodyLabel->setMarginTop(space::xxs);
+        card->addView(bodyLabel);
+    }
+    return card;
+}
 
 /// The settings overlay: a list of sub-pages, selected by id.
 class SettingsOverlay : public Overlay {
@@ -594,10 +889,16 @@ private:
             addChoice("番剧条目加速", "番剧信息与评论（失败时自动切换）",
                       settings::kBangumiAcceleration, {"镜像", "直连"}, {"mirror", "direct"},
                       "mirror");
-            addChoice("规则仓库加速", "规则下载与更新（失败时自动切换）", settings::kRulesMirror,
-                      {"jsDelivr", "gh-proxy", "直连", "GitCode", "fastly", "ghfast"},
-                      {"jsdelivr", "ghproxy", "github", "gitcode", "fastly", "ghfast"},
-                      "jsdelivr");
+            {
+                std::vector<std::string> mirrorLabels;
+                std::vector<std::string> mirrorValues;
+                for (const auto& option : RulesMirror::options()) {
+                    mirrorValues.push_back(option.first);
+                    mirrorLabels.push_back(option.second);
+                }
+                addChoice("规则仓库加速", "规则下载与更新（失败时自动切换）", settings::kRulesMirror,
+                          mirrorLabels, mirrorValues, RulesMirror::kGhProxy);
+            }
             addChoice("图片加速", "封面与头像（直连失败时自动走镜像）", settings::kImageAcceleration,
                       {"直连", "镜像"}, {"direct", "mirror"}, "direct");
 
@@ -748,48 +1049,36 @@ private:
         }
 
         if (id_ == "logs") {
-            const std::vector<LogEntry> entries = Logger::instance().recent(200);
-            for (const auto& entry : entries) {
-                auto* label = new brls::Label();
-                label->setText(Logger::format(entry));
-                label->setFontSize(type::bodySmall);
-                label->setTextColor(nvgColor(entry.level == LogLevel::Error
-                                                 ? currentScheme().error
-                                                 : currentScheme().onSurfaceVariant));
-                label->setMarginBottom(space::xxs);
-                list->addView(label);
+            const std::vector<LogEntry> entries = Logger::instance().recent(240);
+            list->addView(makeInfoCard("日志文件",
+                                       paths::logFile() + "\n共 " + std::to_string(entries.size()) +
+                                           " 条，使用上下方向键滚动查看"));
+            // Group lines into focusable cards so the scrolling frame can
+            // move through a long log without leaving the screen.
+            const size_t perCard = 8;
+            for (size_t start = 0; start < entries.size(); start += perCard) {
+                std::string body;
+                for (size_t i = start; i < entries.size() && i < start + perCard; ++i) {
+                    if (!body.empty()) body += "\n";
+                    body += Logger::format(entries[i]);
+                }
+                list->addView(makeInfoCard("", body));
             }
             return;
         }
 
         if (id_ == "about") {
-            auto* name = new brls::Label();
-            name->setText("AnimeS5");
-            name->setFontSize(type::displaySmall);
-            name->setTextColor(nvgColor(currentScheme().primary));
-            list->addView(name);
-
-            auto* version = new brls::Label();
-            version->setText("版本 1.0.6");
-            version->setFontSize(type::titleMedium);
-            version->setTextColor(nvgColor(currentScheme().onSurface));
-            version->setMarginTop(space::xs);
-            list->addView(version);
-
-            auto* description = new brls::Label();
-            description->setText("PS5 一站式追番弹幕平台，兼容 Kazumi 规则。");
-            description->setFontSize(type::bodyMedium);
-            description->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
-            description->setMarginTop(space::md);
-            list->addView(description);
-
-            auto* thanks = new brls::Label();
-            thanks->setText("规则仓库：KazumiRules（Predidit）\n界面框架：borealis\n"
-                            "播放：mpv / FFmpeg\n超分辨率：Anime4K（bloc97，MIT）");
-            thanks->setFontSize(type::bodySmall);
-            thanks->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
-            thanks->setMarginTop(space::md);
-            list->addView(thanks);
+            list->addView(makeInfoCard("AnimeS5",
+                                       "版本 1.0.7\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       true));
+            list->addView(makeInfoCard("数据来源",
+                                       "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"
+                                       "规则仓库：KazumiRules（Predidit）"));
+            list->addView(makeInfoCard("致谢与许可",
+                                       "界面框架：borealis（Apache-2.0）\n"
+                                       "播放核心：mpv / FFmpeg（LGPL / GPL）\n"
+                                       "超分辨率：Anime4K（MIT，bloc97）\n"
+                                       "本项目基于 GPL-3.0 开源"));
             return;
         }
     }

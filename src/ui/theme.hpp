@@ -90,7 +90,9 @@ constexpr float cornerSmall = 8.0f;
 constexpr float cornerMedium = 12.0f;
 constexpr float cornerLarge = 16.0f;
 constexpr float cornerExtraLarge = 28.0f;
-constexpr float cornerFull = 9999.0f;
+/// The largest radius a compact control uses. It used to be "9999" (a pill,
+/// which nanovg draws as an ellipse); the UI now uses rounded rectangles.
+constexpr float cornerFull = 12.0f;
 }  // namespace shape
 
 namespace space {
@@ -107,8 +109,8 @@ constexpr float xxl = 48.0f;
 namespace layout {
 /// Height of the primary menu bar.
 constexpr float menuBarHeight = 72.0f;
-/// Height of the button hint bar.
-constexpr float hintBarHeight = 56.0f;
+/// Height of the button hint bar (including the rounded container).
+constexpr float hintBarHeight = 84.0f;
 /// Horizontal padding of the shell.
 constexpr float sidePadding = 48.0f;
 /// A cover card in a grid.

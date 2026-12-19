@@ -350,18 +350,25 @@ float Box::getPaddingRight()
 
 View* Box::getDefaultFocus()
 {
+    // Hidden subtrees (an inactive page, a collapsed row) never take focus:
+    // without this check a GONE page still answered focus queries and the
+    // cursor landed on an invisible control.
+    if (this->getVisibility() != Visibility::VISIBLE)
+        return nullptr;
+
     // Focus ourself first
     if (this->isFocusable())
         return this;
 
-    if (lastFocusedView) {
+    if (lastFocusedView && lastFocusedView->getVisibility() == Visibility::VISIBLE) {
         View* view = lastFocusedView->getDefaultFocus();
         if (view)
             return view;
     }
 
     // Then try default focus
-    if (this->defaultFocusedIndex < this->children.size())
+    if (this->defaultFocusedIndex < this->children.size() &&
+        this->children[this->defaultFocusedIndex]->getVisibility() == Visibility::VISIBLE)
     {
         View* newFocus = this->children[this->defaultFocusedIndex]->getDefaultFocus();
 
@@ -369,9 +376,11 @@ View* Box::getDefaultFocus()
             return newFocus;
     }
 
-    // Fallback to finding the first focusable view
+    // Fallback to finding the first visible, focusable view
     for (size_t i = 0; i < this->children.size(); i++)
     {
+        if (this->children[i]->getVisibility() != Visibility::VISIBLE)
+            continue;
         View* newFocus = this->children[i]->getDefaultFocus();
 
         if (newFocus)
@@ -432,7 +441,8 @@ View* Box::getNextFocus(FocusDirection direction, View* currentView)
 
     while (!currentFocus && currentFocusIndex >= 0 && currentFocusIndex < this->children.size())
     {
-        currentFocus = this->children[currentFocusIndex]->getDefaultFocus();
+        if (this->children[currentFocusIndex]->getVisibility() == Visibility::VISIBLE)
+            currentFocus = this->children[currentFocusIndex]->getDefaultFocus();
         currentFocusIndex += offset;
     }
 

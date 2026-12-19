@@ -15,7 +15,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
    - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
-   - 也可以先解压 `AnimeS5-PS5-v1.0.6.zip` 再上传，或用 FTP 传到同一路径
+   - 也可以先解压 `AnimeS5-PS5-v1.0.7.zip` 再上传，或用 FTP 传到同一路径
 2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
 3. 打开即可。首次进入会自动加载默认规则
 
@@ -28,7 +28,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 | 一级菜单 | 内容 |
 |---|---|
 | **搜索** | 关键词搜索 + 筛选面板（排序、标签、星期、季度、评分、NSFW） |
-| **推荐** | Bangumi 热度榜，**默认启动页** |
+| **推荐** | 热门番组（对齐 Kazumi，可按标签筛选），**默认启动页** |
 | **时间表** | 每日放送，可切换季度 |
 | **追番** | 本地收藏，按在看/想看/看过/搁置/抛弃分组，可与 Bangumi 同步 |
 | **我的** | 历史、下载、规则管理、播放/弹幕/网络/界面/同步/存储/日志/关于 |
@@ -41,12 +41,24 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 「我的 → 规则管理」：
 
-- **从仓库更新**：下载 KazumiRules 仓库全部规则
-- **导入规则**：粘贴规则 JSON 或 `kazumi://` 分享链接（支持多条、去重）
+- **导入规则**：打开规则目录页，列出 KazumiRules 仓库中所有规则，选中条目后才下载并导入该规则
+- **全部更新**：下载 KazumiRules 仓库全部规则
 - **规则仓库**：自定义仓库地址（须为 raw 文件地址，不能是 GitHub 网页地址）
 - **新建/编辑规则**：XPath 与 API 两种模式，带校验
 
-规则仓库、番剧条目、图片三项分别支持直连与镜像；访问受阻时自动回退到其他镜像。
+规则仓库按 gh-proxy → ghfast → gh-proxy.com → ghproxy.net → jsDelivr → fastly →
+GitCode → 直连 依次回退；番剧条目按 镜像 → 官方 → 内置离线快照 依次回退；
+网络失败时界面直接显示错误代码（如 `错误代码 6（无法解析主机）`）。
+
+文本输入（搜索、规则仓库、代理、令牌）使用应用内屏幕键盘：方向键移动、A 确定、
+B 取消、X 清空、Y 删除，可通过「快捷词」直接输入常用中文标签。
+
+## 离线数据
+
+应用内置 `resources/data/offline.json` 与 `resources/data/covers/`（约 6.4 MB）：
+240 条热门番组、797 条检索目录、一周时间表与 311 张封面。当所有网络数据源都失败时
+（例如主机 DNS 无法解析 `api.kazumi.fyi`），首页、时间表与搜索会自动使用离线快照，
+并在页面顶部显示各数据源的错误代码。重新生成快照：`python3 scripts/fetch_offline_data.py`。
 
 ## 播放
 
@@ -109,14 +121,26 @@ g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
 ./rule_test
 ```
 
-175 项检查覆盖规则模型、导入、XPath/API 策略、剧集地址规范化、反爬检测、
+177 项检查覆盖规则模型、导入、XPath/API 策略、剧集地址规范化、反爬检测、
 JSONPath、搜索筛选、代理与镜像。
+
+离线快照、错误代码与规则目录缓存自检（49 项）：
+
+```bash
+g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
+    tests/offline_data_test.cpp src/core/*.cpp src/rule/*.cpp src/api/api.cpp \
+    $(pkg-config --libs libxml-2.0 libcurl) -lssl -lcrypto -lpthread -o offline_test
+./offline_test assets
+```
 
 ## 已知限制
 
 - 沙箱内无法访问 `api.bgm.tv` / `next.bgm.tv`，因此**官方直连接口未经真机验证**；
   镜像接口（`api.kazumi.fyi`）与规则仓库已实测可用。主机上若直连可用，默认走直连。
-- 镜像的搜索接口需要签名凭据，本项目未内置，**关键词搜索固定走官方接口**。
+- 镜像的搜索接口需要签名凭据，本项目未内置；官方搜索不可达时改用本地目录
+  （镜像热门目录 + 内置 797 条离线目录）做关键词与筛选匹配，覆盖面有限。
+- PS5 标题沙箱内系统输入法会崩溃，故所有输入使用自绘屏幕键盘；中文输入通过
+  「快捷词」完成，暂不支持拼音输入任意汉字。
 - 视频源站点会变动，规则失效时需在规则管理中更新。
 - 播放地址解析依赖规则与站点结构，未在真机上逐源验证。
 

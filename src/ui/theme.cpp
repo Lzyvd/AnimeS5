@@ -374,6 +374,9 @@ void refreshTheme() {
         platform->setThemeVariant(dark ? brls::ThemeVariant::DARK : brls::ThemeVariant::LIGHT);
     }
     applySchemeToBorealis(cachedScheme());
+    // Round-rectangle highlight that matches the views' own 12px corners.
+    brls::Application::getStyle().addMetric("brls/highlight/corner_radius", 12.0f);
+    brls::Application::getStyle().addMetric("brls/button/corner_radius", 10.0f);
     Logger::instance().info("theme", "applied " + seedName + (dark ? " dark" : " light"));
 }
 

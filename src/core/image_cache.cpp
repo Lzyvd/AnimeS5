@@ -10,6 +10,7 @@
 
 #include "http.hpp"
 #include "logger.hpp"
+#include "offline.hpp"
 #include "store.hpp"
 #include "util.hpp"
 
@@ -87,6 +88,17 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
     ThreadPool::instance().post([this, url, key, path, onReady = std::move(onReady)]() {
         std::string content;
 
+        // A bundled cover from the offline snapshot.
+        if (startsWith(url, "offline:")) {
+            if (OfflineData::readCover(url, content)) {
+                impl_->remember(key, content);
+                onReady(content);
+            } else {
+                onReady(std::string());
+            }
+            return;
+        }
+
         // Disk first: a cover that was fetched once stays available offline.
         if (fsutil::readFile(path, content) && !content.empty()) {
             impl_->remember(key, content);
@@ -115,7 +127,7 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
             body = download("https://wsrv.nl/?url=" + urlEncode(withoutScheme));
         }
         if (body.empty()) {
-            Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 80));
+            Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 100));
             onReady(std::string());
             return;
         }

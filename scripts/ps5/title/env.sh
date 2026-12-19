@@ -20,7 +20,7 @@ export PS5_OPENGL_PREFIX=${PS5_OPENGL_PREFIX:-${deps}/ps5-opengl-sdk-1.0.2/sdk}
 export PS5_OPENGL_CHECKOUT=${PS5_OPENGL_CHECKOUT:-${deps}/ps5-opengl}
 export PS5_BOILERPLATE=${PS5_BOILERPLATE:-${deps}/ps5-native-app-boilerplate}
 export PS5_SDL_SOURCE=${PS5_SDL_SOURCE:-${deps}/SDL2}
-export PS5_SDL2_PREFIX=${PS5_SDL2_PREFIX:-${deps}/ps5opengl/build/sdl2-native/sdk}
+export PS5_SDL2_PREFIX=${PS5_SDL2_PREFIX:-${deps}/ps5-opengl/build/sdl2-native/sdk}
 export PS5_NATIVE_TOOL=${PS5_NATIVE_TOOL:-${deps}/ps5-native-app-boilerplate/build-host/ps5-native-tool}
 
 # The console's toolchain, and the LLVM it needs. The layout is the one the

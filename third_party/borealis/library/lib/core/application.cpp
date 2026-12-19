@@ -691,8 +691,19 @@ void Application::navigate(FocusDirection direction, bool repeating)
         return;
     }
 
-    // If new focus not the same as now, play sound and give it focus
-    if (nextFocus->getDefaultFocus() && Application::getCurrentFocus() != nextFocus->getDefaultFocus() && nextFocus->getVisibility() == Visibility::VISIBLE)
+    // If new focus not the same as now, play sound and give it focus. A
+    // navigation decision must land on something the player can see: a view
+    // whose parent chain contains a GONE/INVISIBLE node is not a valid target.
+    View* nextTarget = nextFocus ? nextFocus->getDefaultFocus() : nullptr;
+    auto effectivelyVisible = [](View* view) {
+        for (View* node = view; node != nullptr; node = node->getParent())
+        {
+            if (node->getVisibility() != Visibility::VISIBLE)
+                return false;
+        }
+        return true;
+    };
+    if (nextTarget != nullptr && Application::getCurrentFocus() != nextTarget && effectivelyVisible(nextTarget))
     {
         enum Sound focusSound = nextFocus->getFocusSound();
         Application::getAudioPlayer()->play(focusSound);

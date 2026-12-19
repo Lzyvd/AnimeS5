@@ -102,45 +102,56 @@ HintBar::HintBar() : brls::Box(brls::Axis::ROW) {
     this->setWidthPercentage(100);
     this->setJustifyContent(brls::JustifyContent::FLEX_END);
     this->setAlignItems(brls::AlignItems::CENTER);
-    this->setPadding(0, layout::sidePadding, 0, layout::sidePadding);
+    this->setPadding(space::xs, layout::sidePadding, space::xs, layout::sidePadding);
 
+    // One rounded rectangle holds every hint, bottom-right of the screen.
     container = new brls::Box(brls::Axis::ROW);
     container->setAlignItems(brls::AlignItems::CENTER);
     container->setJustifyContent(brls::JustifyContent::FLEX_END);
+    container->setPadding(space::xs, space::lg, space::xs, space::lg);
+    container->setCornerRadius(shape::cornerLarge);
+    container->setBackgroundColor(nvg(currentScheme().surfaceContainerHigh));
+    container->setVisibility(brls::Visibility::GONE);
     this->addView(container);
 }
 
 brls::View* HintBar::create() { return new HintBar(); }
 
-void HintBar::clearHints() { container->clearViews(); }
+void HintBar::clearHints() {
+    container->clearViews();
+    container->setVisibility(brls::Visibility::GONE);
+}
 
 void HintBar::setHints(const std::vector<ButtonHint>& hints) {
     container->clearViews();
+    container->setVisibility(hints.empty() ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
     const Md3Scheme scheme = currentScheme();
 
-    for (const auto& hint : hints) {
+    for (size_t hintIndex = 0; hintIndex < hints.size(); ++hintIndex) {
+        const auto& hint = hints[hintIndex];
         auto* item = new brls::Box(brls::Axis::ROW);
         item->setAlignItems(brls::AlignItems::CENTER);
-        item->setMarginLeft(space::md);
+        item->setMarginLeft(hintIndex == 0 ? 0.0f : space::md);
 
-        // The button glyph, in a pill so it reads as a key.
+        // The controller glyph inside its own small rounded key cap.
         auto* pill = new brls::Box(brls::Axis::ROW);
-        pill->setPadding(space::xxs, space::xs, space::xxs, space::xs);
-        pill->setCornerRadius(shape::cornerFull);
+        pill->setPadding(space::xxs, space::sm, space::xxs, space::sm);
+        pill->setCornerRadius(shape::cornerMedium);
         pill->setBackgroundColor(nvg(scheme.primaryContainer));
         pill->setAlignItems(brls::AlignItems::CENTER);
+        pill->setJustifyContent(brls::JustifyContent::CENTER);
 
         auto* glyph = new brls::Label();
         glyph->setText(buttonGlyph(hint.button));
-        glyph->setFontSize(type::labelLarge);
+        glyph->setFontSize(26.0f);
         glyph->setTextColor(nvg(scheme.onPrimaryContainer));
         pill->addView(glyph);
         item->addView(pill);
 
         auto* text = new brls::Label();
         text->setText(hint.text);
-        text->setFontSize(type::labelMedium);
-        text->setTextColor(nvg(scheme.onSurfaceVariant));
+        text->setFontSize(20.0f);
+        text->setTextColor(nvg(scheme.onSurface));
         text->setMarginLeft(space::xs);
         item->addView(text);
 
@@ -158,12 +169,12 @@ MenuTab::MenuTab() : brls::Box(brls::Axis::COLUMN) {
     this->setFocusable(true);
 
     label = new brls::Label();
-    label->setFontSize(type::titleMedium);
+    label->setFontSize(type::titleLarge);
     this->addView(label);
 
     // MD3's tab indicator: a pill under the active tab.
     indicator = new brls::Rectangle();
-    indicator->setWidth(32.0f);
+    indicator->setWidth(40.0f);
     indicator->setHeight(4.0f);
     indicator->setCornerRadius(shape::cornerFull);
     indicator->setMarginTop(space::xs);
