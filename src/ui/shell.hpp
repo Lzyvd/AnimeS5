@@ -101,6 +101,8 @@ public:
     void setItem(const BangumiItem& item);
     /// Shows a placeholder when there is no cover.
     void setPlaceholder(const std::string& title);
+    /// Resizes the card so a row of them fills the available width exactly.
+    void setCardMetrics(float width, float height);
 
     static brls::View* create();
 
@@ -124,6 +126,25 @@ public:
 private:
     void loadCover(const std::string& url);
     BangumiItem pending;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+};
+
+/// A dense horizontal row for the "detail" / "double" / "triple" list styles:
+/// a cover thumbnail, the title, and one line with score, air date and tags.
+class BangumiDetailRow : public brls::Box {
+public:
+    explicit BangumiDetailRow(bool compact = false);
+    ~BangumiDetailRow() override { alive->store(false); }
+    void setItem(const BangumiItem& item);
+
+    static brls::View* create();
+
+private:
+    brls::Image* cover = nullptr;
+    brls::Label* title = nullptr;
+    brls::Label* subtitle = nullptr;
+    brls::Label* extra = nullptr;
+    bool compact_ = false;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 };
 
@@ -208,6 +229,10 @@ public:
     /// `reopenSettings` names a settings page to reopen afterwards.
     void reloadTheme(const std::string& reopenSettings = "");
 
+    /// Changes the cover used by the gradient backdrop (called when a detail
+    /// page opens, so the backdrop follows the anime being viewed).
+    void setBackdropCover(const std::string& url);
+
     /// Gives focus to the topmost overlay, the current page or the current
     /// menu tab, in that order. Called when the focused view disappeared.
     void focusDefault();
@@ -216,6 +241,8 @@ public:
     static brls::View* create();
 
 private:
+    brls::View* backdrop = nullptr;
+    std::string backdropUrl;
     MenuBar* menuBar = nullptr;
     brls::Box* contentArea = nullptr;
     HintBar* hintBar = nullptr;

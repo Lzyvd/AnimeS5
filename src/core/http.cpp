@@ -8,12 +8,20 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <sstream>
+#include <thread>
 
 #include <curl/curl.h>
 #include <iconv.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
+#include "logger.hpp"
 #include "store.hpp"
+#include "util.hpp"
 
 namespace animes5 {
 namespace {
@@ -70,7 +78,7 @@ std::string lower(std::string value) {
     return value;
 }
 
-std::string trim(const std::string& value) {
+std::string trimAscii(const std::string& value) {
     auto first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return "";
     auto last = value.find_last_not_of(" \t\r\n");
@@ -84,6 +92,150 @@ void ensureCurlGlobal() {
     std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
+/// True for a dotted IPv4 literal such as "192.168.1.5".
+bool isIpv4Literal(const std::string& host) {
+    int dots = 0;
+    for (char c : host) {
+        if (c == '.') ++dots;
+        else if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return dots == 3;
+}
+
+/// Splits "https://host:port/path" into host, port and scheme.
+bool parseHostPort(const std::string& url, std::string& host, int& port, bool& https) {
+    const size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos) return false;
+    const std::string scheme = lower(url.substr(0, schemeEnd));
+    https = scheme == "https";
+    const size_t start = schemeEnd + 3;
+    const size_t end = url.find_first_of("/?#", start);
+    std::string authority = url.substr(start, end == std::string::npos ? std::string::npos
+                                                                       : end - start);
+    const size_t at = authority.rfind('@');
+    if (at != std::string::npos) authority = authority.substr(at + 1);
+    if (authority.empty() || authority[0] == '[') return false;
+    const size_t colon = authority.rfind(':');
+    if (colon != std::string::npos) {
+        port = parseInt(authority.substr(colon + 1), 0);
+        authority = authority.substr(0, colon);
+    } else {
+        port = https ? 443 : 80;
+    }
+    host = lower(authority);
+    return !host.empty() && port > 0 && port < 65536;
+}
+
+#if defined(PS5)
+/// sceNetResolver-backed lookup supplied by scripts/ps5/title/netdb_shims.c.
+extern "C" int animes5_resolve_host(const char* host, char* ip_out, int ip_out_size,
+                                    int* sce_code);
+
+/// The console's own non-blocking socket option (not in the SDK headers).
+constexpr int kConsoleSoNbio = 0x1200;
+
+int consoleSocketOption(void*, curl_socket_t socket, curlsocktype) {
+    const int on = 1;
+    (void)setsockopt(socket, SOL_SOCKET, kConsoleSoNbio, &on, sizeof(on));
+    return CURL_SOCKOPT_OK;
+}
+#endif
+
+/// Resolves `host` to an IPv4 string with a hard deadline. Logs the first
+/// outcome for each host so a console log shows DNS working or failing.
+bool dnsResolve(const std::string& host, std::string& ip, int& curlCode, std::string& detail,
+                int& elapsedMs, bool useCache = true) {
+    const auto started = std::chrono::steady_clock::now();
+    bool ok = false;
+    curlCode = 0;
+    if (host.empty()) {
+        curlCode = 6;
+        detail = "主机名为空";
+    } else if (isIpv4Literal(host)) {
+        ip = host;
+        ok = true;
+    } else {
+        // Successful lookups are reused for ten minutes: a page opens several
+        // covers and API calls from the same host, and each console lookup
+        // creates its own net pool/resolver.
+        struct CacheEntry {
+            std::string ip;
+            std::chrono::steady_clock::time_point expires;
+        };
+        static std::mutex cacheMutex;
+        static std::map<std::string, CacheEntry> cache;
+        if (useCache) {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            auto it = cache.find(host);
+            if (it != cache.end() && it->second.expires > started) {
+                ip = it->second.ip;
+                elapsedMs = 0;
+                return true;
+            }
+            if (it != cache.end()) cache.erase(it);
+        }
+        const bool cachedLookup = useCache;
+#if defined(PS5)
+        char buffer[64] = {0};
+        int sceCode = 0;
+        const int failed = animes5_resolve_host(host.c_str(), buffer, sizeof(buffer), &sceCode);
+        if (failed == 0 && buffer[0] != '\0') {
+            ip = buffer;
+            ok = true;
+        } else {
+            curlCode = 6;
+            char hex[24] = {0};
+            std::snprintf(hex, sizeof(hex), "0x%08X", static_cast<unsigned>(sceCode));
+            detail = "错误代码 6（无法解析主机）sceNetResolver 返回 " + std::string(hex);
+        }
+#else
+        struct addrinfo hints {};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo* result = nullptr;
+        const int failed = getaddrinfo(host.c_str(), nullptr, &hints, &result);
+        if (failed == 0 && result != nullptr) {
+            const auto* in = reinterpret_cast<const struct sockaddr_in*>(result->ai_addr);
+            char buffer[64] = {0};
+            if (inet_ntop(AF_INET, &in->sin_addr, buffer, sizeof(buffer)) != nullptr) {
+                ip = buffer;
+                ok = true;
+            }
+            freeaddrinfo(result);
+        }
+        if (!ok) {
+            curlCode = 6;
+            detail = "错误代码 6（无法解析主机）" + std::string(gai_strerror(failed));
+        }
+#endif
+        if (ok && cachedLookup) {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            cache[host] = {ip, started + std::chrono::minutes(10)};
+        }
+    }
+    elapsedMs = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              started)
+            .count());
+    if (ok) {
+        static std::mutex seenMutex;
+        static std::set<std::string> seen;
+        bool first = false;
+        {
+            std::lock_guard<std::mutex> lock(seenMutex);
+            first = seen.insert(host).second;
+        }
+        if (first) {
+            Logger::instance().info("dns", host + " -> " + ip + "（" +
+                                              std::to_string(elapsedMs) + "ms）");
+        }
+    } else {
+        Logger::instance().warn("dns", host + " 解析失败：" + detail + "（" +
+                                           std::to_string(elapsedMs) + "ms）");
+    }
+    return ok;
+}
+
 /// Characters that stay literal in application/x-www-form-urlencoded.
 bool isUnreserved(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' ||
@@ -91,6 +243,11 @@ bool isUnreserved(char c) {
 }
 
 }  // namespace
+
+bool resolveHost(const std::string& host, std::string& ip, int& curlCode, std::string& detail,
+                 int& elapsedMs) {
+    return dnsResolve(host, ip, curlCode, detail, elapsedMs, false);
+}
 
 std::string HttpResponse::header(const std::string& name) const {
     auto it = headers.find(lower(name));
@@ -193,6 +350,8 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     char errorBuffer[CURL_ERROR_SIZE] = {0};
     std::string body;
     std::map<std::string, std::string> headers;
+    curl_slist* resolveList = nullptr;
+    const auto requestStarted = std::chrono::steady_clock::now();
 
     curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeBody);
@@ -223,6 +382,12 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     // Sites behind a CDN hand out a body for a HEAD or a range request that
     // would otherwise be truncated; asking for identity keeps sizes honest.
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+#if defined(PS5)
+    // The console leaves curl's sockets blocking unless its own SO_NBIO is
+    // set; without it a finished answer waits until the server closes the
+    // idle connection and downloads crawl.
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, consoleSocketOption);
+#endif
 
     struct curl_slist* headerList = nullptr;
     auto addHeader = [&headerList](const std::string& line) {
@@ -273,8 +438,59 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
         curl_easy_setopt(curl, CURLOPT_COOKIEJAR, cookieJar.c_str());
     }
 
+    // Name resolution on the console: do it here with a hard deadline and
+    // hand curl the result, so curl's own resolver thread never hangs on the
+    // sandbox's DNS and a failure is reported with its real error code before
+    // any socket is opened. A configured proxy is resolved the same way and
+    // receives the target hostname itself (HTTP Host / SOCKS5h), so a proxy at
+    // an IP address needs no DNS at all.
+    ProxyConfig effectiveProxy = proxy;
     if (proxy.enabled()) {
-        std::string proxyUrl = proxy.toCurlUrl();
+        if (!isIpv4Literal(proxy.host)) {
+            std::string ip;
+            std::string detail;
+            int dnsCode = 0;
+            int dnsMs = 0;
+            if (dnsResolve(proxy.host, ip, dnsCode, detail, dnsMs)) {
+                effectiveProxy.host = ip;
+            } else {
+                response.code = 5;  // CURLE_COULDNT_RESOLVE_PROXY
+                response.error = "无法解析代理主机 " + proxy.host + "：" + detail;
+                Logger::instance().warn("http", "proxy lookup failed: " + response.error);
+                curl_slist_free_all(resolveList);
+                curl_slist_free_all(headerList);
+                curl_easy_cleanup(curl);
+                return response;
+            }
+        }
+    } else {
+        std::string host;
+        int port = 0;
+        bool https = true;
+        if (parseHostPort(request.url, host, port, https) && !isIpv4Literal(host)) {
+            std::string ip;
+            std::string detail;
+            int dnsCode = 0;
+            int dnsMs = 0;
+            if (!dnsResolve(host, ip, dnsCode, detail, dnsMs)) {
+                response.code = 6;  // CURLE_COULDNT_RESOLVE_HOST
+                response.error = "无法解析主机 " + host + "：" + detail;
+                Logger::instance().warn("http", "host lookup failed: " + response.error);
+                curl_slist_free_all(resolveList);
+                curl_slist_free_all(headerList);
+                curl_easy_cleanup(curl);
+                return response;
+            }
+            const std::string entry = host + ":" + std::to_string(port) + ":" + ip;
+            resolveList = curl_slist_append(resolveList, entry.c_str());
+        }
+    }
+    if (resolveList != nullptr) {
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, resolveList);
+    }
+
+    if (effectiveProxy.enabled()) {
+        std::string proxyUrl = effectiveProxy.toCurlUrl();
         curl_easy_setopt(curl, CURLOPT_PROXY, proxyUrl.c_str());
         // A proxy that resolves the name itself is what SOCKS5 users expect.
         if (proxy.type == ProxyConfig::Type::Socks5) {
@@ -297,9 +513,12 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     // The console's libcurl can sit inside a blocking connect() for its full
     // TCP retry period (75 s observed) even when CONNECTTIMEOUT/TIMEOUT are
     // set, which freezes a page load. The multi interface keeps the transfer
-    // non-blocking, and this loop enforces both deadlines itself.
+    // non-blocking, and this loop enforces the deadlines itself. A request
+    // with timeoutMs == 0 (a large download) is bounded by an idle timeout:
+    // no new bytes for 20 s aborts it.
     CURLcode code = CURLE_OK;
     CURLM* multi = curl_multi_init();
+    std::string timeoutDetail;
     if (multi == nullptr) {
         code = curl_easy_perform(curl);
     } else {
@@ -310,12 +529,19 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
         const auto totalDeadline = start + std::chrono::milliseconds(hasTotal ? request.timeoutMs : 0);
         const auto connectDeadline =
             start + std::chrono::milliseconds(hasConnect ? request.connectTimeoutMs : 0);
+        constexpr long long kIdleTimeoutMs = 20000;
+        auto lastProgressAt = start;
+        curl_off_t lastBytes = -1;
         bool connected = false;
         bool timedOut = false;
         int running = 1;
         while (true) {
+            const size_t bodyBefore = body.size();
+            const size_t headerBefore = headers.size();
             CURLMcode performCode = curl_multi_perform(multi, &running);
             if (performCode != CURLM_OK && performCode != CURLM_UNKNOWN_OPTION) {
+                timeoutDetail = "multi 接口错误 " + std::to_string(static_cast<int>(performCode));
+                code = CURLE_FAILED_INIT;
                 break;
             }
             if (running == 0) break;
@@ -326,11 +552,31 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
             if (connectTime > 0.0) connected = true;
 
             const auto now = std::chrono::steady_clock::now();
-            long waitMs = 100;
+            curl_off_t bytes = 0;
+            curl_easy_getinfo(curl, CURLINFO_SIZE_DOWNLOAD_T, &bytes);
+            const bool progressed =
+                body.size() != bodyBefore || headers.size() != headerBefore || bytes != lastBytes;
+            if (progressed) {
+                lastBytes = bytes;
+                lastProgressAt = now;
+            } else if (!hasTotal) {
+                const long long idle = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           now - lastProgressAt)
+                                           .count();
+                if (idle > kIdleTimeoutMs) {
+                    timedOut = true;
+                    timeoutDetail = "空闲超时（" + std::to_string(kIdleTimeoutMs / 1000) +
+                                    " 秒未收到数据）";
+                    break;
+                }
+            }
+
+            long waitMs = progressed ? 0 : 50;
             if (hasTotal) {
                 const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(totalDeadline - now).count();
                 if (left <= 0) {
                     timedOut = true;
+                    timeoutDetail = "请求超时（超过 " + std::to_string(request.timeoutMs) + " ms）";
                     break;
                 }
                 waitMs = std::min<long>(waitMs, left);
@@ -339,16 +585,19 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
                 const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(connectDeadline - now).count();
                 if (left <= 0) {
                     timedOut = true;
+                    timeoutDetail = "连接超时（超过 " + std::to_string(request.connectTimeoutMs) + " ms）";
                     break;
                 }
                 waitMs = std::min<long>(waitMs, left);
             }
-            curl_multi_poll(multi, nullptr, 0, static_cast<int>(std::max<long>(1, waitMs)), nullptr);
+            if (waitMs > 0) {
+                curl_multi_poll(multi, nullptr, 0, static_cast<int>(std::max<long>(1, waitMs)), nullptr);
+            }
         }
 
         if (timedOut) {
             code = CURLE_OPERATION_TIMEDOUT;
-        } else {
+        } else if (code == CURLE_OK) {
             CURLMsg* message = nullptr;
             int remaining = 0;
             CURLcode result = CURLE_OK;
@@ -361,8 +610,6 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
             if (progressState.aborted.load()) {
                 result = CURLE_ABORTED_BY_CALLBACK;
             }
-            // No DONE message yet (loop broke on an error) is treated as ok if
-            // the handle was not reported failed; otherwise report its code.
             code = result;
         }
         curl_multi_remove_handle(multi, curl);
@@ -373,7 +620,9 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
         response.code = static_cast<int>(code);
         if (code == CURLE_OPERATION_TIMEDOUT) {
             const long limit = request.timeoutMs > 0 ? request.timeoutMs : request.connectTimeoutMs;
-            response.error = "Operation timed out after " + std::to_string(limit) + " ms";
+            response.error = !timeoutDetail.empty()
+                                 ? timeoutDetail
+                                 : "Operation timed out after " + std::to_string(limit) + " ms";
         } else if (code == CURLE_ABORTED_BY_CALLBACK && progressState.aborted.load()) {
             response.error = "aborted";
         } else {
@@ -395,8 +644,22 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &elapsed);
     response.elapsed = elapsed;
 
+    curl_slist_free_all(resolveList);
     curl_slist_free_all(headerList);
     curl_easy_cleanup(curl);
+
+    if (!response.error.empty() && response.error != "aborted") {
+        const long long totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - requestStarted)
+                                      .count();
+        Logger::instance().warn(
+            "http", (request.method.empty() ? std::string("GET") : request.method) + " " +
+                        urlHost(request.url) + " 失败：" + response.errorSummary() + "（" +
+                        std::to_string(totalMs) + "ms" +
+                        (proxy.enabled() ? "，代理 " + proxy.host + ":" + std::to_string(proxy.port)
+                                         : "") +
+                        "）");
+    }
 
     response.headers = std::move(headers);
     response.contentType = response.header("content-type");
@@ -618,7 +881,7 @@ std::string detectCharset(const std::string& contentType, const std::string& bod
         std::string value = contentType.substr(charsetPos + 8);
         auto end = value.find_first_of(";\"' \t\r\n");
         if (end != std::string::npos) value = value.substr(0, end);
-        value = trim(value);
+        value = trimAscii(value);
         if (!value.empty()) return lower(value);
     }
 
@@ -636,7 +899,7 @@ std::string detectCharset(const std::string& contentType, const std::string& bod
                 value = value.substr(start);
                 auto end = value.find_first_of("\"' \t\r\n>;");
                 if (end != std::string::npos) value = value.substr(0, end);
-                value = trim(value);
+                value = trimAscii(value);
                 if (!value.empty()) return lower(value);
             }
         }

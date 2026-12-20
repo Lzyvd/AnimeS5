@@ -106,13 +106,20 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
             return;
         }
 
-        auto download = [](const std::string& candidate) -> std::string {
+        std::string why;
+        auto download = [&why](const std::string& candidate) -> std::string {
             HttpRequest request;
             request.method = "GET";
             request.url = candidate;
             request.timeoutMs = 8000;
+            request.connectTimeoutMs = 3500;
             const HttpResponse response = HttpClient::instance().send(request);
-            if (!response.ok() || response.body.empty()) return "";
+            if (!response.ok() || response.body.empty()) {
+                why = response.errorSummary().empty()
+                          ? ("HTTP " + std::to_string(response.status))
+                          : response.errorSummary();
+                return "";
+            }
             return response.body;
         };
 
@@ -132,7 +139,8 @@ void ImageCache::load(const std::string& url, std::function<void(const std::stri
             }
         }
         if (body.empty()) {
-            Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 100));
+            Logger::instance().warn("image", "failed to load " + utf8Truncate(url, 100) + "（" +
+                                               utf8Truncate(why, 140) + "）");
             onReady(std::string());
             return;
         }

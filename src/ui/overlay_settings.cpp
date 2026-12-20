@@ -14,6 +14,7 @@
 #include "../core/collect.hpp"
 #include "../core/image_cache.hpp"
 #include "../core/logger.hpp"
+#include "../core/net_config.hpp"
 #include "../core/store.hpp"
 #include "../core/util.hpp"
 #include "../player/super_res.hpp"
@@ -773,6 +774,83 @@ private:
             });
             list->addView(modeRow);
 
+            // Interface scale: the logical canvas gets smaller so every text
+            // and control is drawn larger on the 4K output.
+            {
+                std::vector<std::string> scaleLabels;
+                std::vector<std::string> scaleValues;
+                for (const auto& option : uiScaleOptions()) {
+                    scaleLabels.push_back(option.label);
+                    scaleValues.push_back(option.id);
+                }
+                auto* scaleRow = new SettingRow("界面大小", "调整文字与控件的整体大小", []() {});
+                scaleRow->setValue(currentUiScale().label);
+                scaleRow->registerClickAction([this, scaleRow, scaleLabels, scaleValues](brls::View*) {
+                    pickValue("界面大小", scaleLabels, scaleValues, currentUiScale().id,
+                              [this, scaleRow](const std::string& value) {
+                                  changeUiScale(value);
+                                  scaleRow->setValue(currentUiScale().label);
+                                  if (shell_ != nullptr) shell_->reloadTheme(id_);
+                              });
+                    return true;
+                });
+                list->addView(scaleRow);
+            }
+
+            // How lists of anime are drawn everywhere.
+            {
+                auto* styleRow = new SettingRow("番剧显示样式", "卡片 / 双列 / 三列 / 详细列表", []() {});
+                const std::vector<std::string> styleLabels = {"卡片网格", "双列详情", "三列详情", "详细列表"};
+                const std::vector<std::string> styleValues = {"card", "double", "triple", "detail"};
+                auto styleText = [](const std::string& value) {
+                    if (value == "double") return std::string("双列详情");
+                    if (value == "triple") return std::string("三列详情");
+                    if (value == "detail") return std::string("详细列表");
+                    return std::string("卡片网格");
+                };
+                styleRow->setValue(styleText(
+                    Settings::instance().getString(settings::kCardStyle, "card")));
+                styleRow->registerClickAction([this, styleRow, styleLabels, styleValues, styleText](
+                                                  brls::View*) {
+                    const std::string current = Settings::instance().getString(
+                        settings::kCardStyle, "card");
+                    pickValue("番剧显示样式", styleLabels, styleValues, current,
+                              [this, styleRow, styleText](const std::string& value) {
+                                  Settings::instance().setString(settings::kCardStyle, value);
+                                  Settings::instance().save();
+                                  styleRow->setValue(styleText(value));
+                                  if (shell_ != nullptr) shell_->reloadTheme(id_);
+                              });
+                    return true;
+                });
+                list->addView(styleRow);
+            }
+
+            // Background: plain colour, or an anime picture fading into the
+            // background colour in the middle of the screen.
+            {
+                auto* bgRow = new SettingRow("背景样式", "渐变为番剧图片，下半部分保持纯色", []() {});
+                const std::vector<std::string> bgLabels = {"渐变背景（番剧图片）", "纯色背景"};
+                const std::vector<std::string> bgValues = {"gradient", "plain"};
+                auto bgText = [](const std::string& value) {
+                    return value == "plain" ? std::string("纯色背景") : std::string("渐变背景");
+                };
+                bgRow->setValue(bgText(Settings::instance().getString(settings::kBackground, "gradient")));
+                bgRow->registerClickAction([this, bgRow, bgLabels, bgValues, bgText](brls::View*) {
+                    const std::string current =
+                        Settings::instance().getString(settings::kBackground, "gradient");
+                    pickValue("背景样式", bgLabels, bgValues, current,
+                              [this, bgRow, bgText](const std::string& value) {
+                                  Settings::instance().setString(settings::kBackground, value);
+                                  Settings::instance().save();
+                                  bgRow->setValue(bgText(value));
+                                  if (shell_ != nullptr) shell_->reloadTheme(id_);
+                              });
+                    return true;
+                });
+                list->addView(bgRow);
+            }
+
             auto* nsfwRow = new SettingRow("显示 NSFW 条目", "搜索与榜单中包含成人条目", []() {});
             const bool nsfw = settings.getBool(settings::kNsfwEnabled, false);
             nsfwRow->setValue(nsfw ? "开启" : "关闭");
@@ -898,6 +976,14 @@ private:
                 list->addView(row);
             };
 
+            auto* testRow = new SettingRow("联网测试", "测试互联网、GitHub、Bangumi 与时间校准", []() {});
+            testRow->setValue("开始测试 ›");
+            testRow->registerClickAction([this](brls::View*) {
+                openNetworkTestOverlay(shell_);
+                return true;
+            });
+            list->addView(testRow);
+
             addChoice("番剧条目加速", "番剧信息与评论（失败时自动切换）",
                       settings::kBangumiAcceleration, {"镜像", "直连"}, {"mirror", "direct"},
                       "mirror");
@@ -924,6 +1010,7 @@ private:
                           [proxyRow](const std::string& value) {
                               Settings::instance().setString(settings::kProxyType, value);
                               Settings::instance().save();
+                              applyNetworkSettings();
                               proxyRow->setValue(value == "none" ? "未启用" : value);
                           });
                 return true;
@@ -938,9 +1025,10 @@ private:
                                   : Settings::instance().getString(key));
                 row->registerClickAction([row, key, label](brls::View*) {
                     promptText(label, Settings::instance().getString(key), [row, key](const std::string& text) {
-                        Settings::instance().setString(key, text);
+                        Settings::instance().setString(key, trim(text));
                         Settings::instance().save();
-                        row->setValue(text.empty() ? "未设置" : text);
+                        row->setValue(trim(text).empty() ? "未设置" : trim(text));
+                        applyNetworkSettings();
                     });
                     return true;
                 });
@@ -1081,7 +1169,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.8\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.9\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"

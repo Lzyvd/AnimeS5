@@ -138,8 +138,8 @@ bool preferBangumiMirror() {
            BangumiAcceleration::kMirror;
 }
 
-constexpr int kBangumiTimeoutMs = 6000;
-constexpr int kBangumiConnectTimeoutMs = 3500;
+constexpr int kBangumiTimeoutMs = 5000;
+constexpr int kBangumiConnectTimeoutMs = 3000;
 
 /// Remembers hosts that recently failed or hung, so one launch does not wait
 /// on a black-holed host for every page. The cooldown is short enough that a
@@ -328,7 +328,7 @@ const std::vector<BangumiItem>& mirrorCatalog() {
         return cache;
     }
 
-    constexpr int kPages = 8;
+    constexpr int kPages = 4;
     std::vector<std::vector<BangumiItem>> pages(kPages);
     std::atomic<int> nextPage{0};
     std::atomic<int> succeeded{0};
@@ -343,7 +343,7 @@ const std::vector<BangumiItem>& mirrorCatalog() {
                 const std::string url =
                     withQuery(std::string(kBangumiMirror) + "/kazumi/v1/popular/subjects",
                               {{"limit", "100"}, {"offset", std::to_string(page * 100)}});
-                const HttpResponse response = timedGet(url, bangumiHeaders(), 7000);
+                const HttpResponse response = timedGet(url, bangumiHeaders(), 4000);
                 if (!response.ok()) {
                     std::lock_guard<std::mutex> lock(errorMutex);
                     if (firstError.empty()) firstError = describeFailure(response);
@@ -376,7 +376,7 @@ const std::vector<BangumiItem>& mirrorCatalog() {
         Logger::instance().warn("bangumi", "mirror catalogue unavailable: " + firstError);
     }
     Logger::instance().info("bangumi", "mirror catalogue: " + std::to_string(cache.size()) +
-                                           " entries (" + std::to_string(succeeded.load()) + "/8 pages)");
+                                           " entries (" + std::to_string(succeeded.load()) + "/4 pages)");
     return cache;
 }
 
@@ -474,6 +474,8 @@ std::vector<BangumiItem> localCatalog(FetchReport* report, bool& usedMirror) {
 
 }  // namespace
 
+
+void resetNetworkHealth() { sourceHealth().clear(); }
 
 /// Pulls "2026-10-03" out of the mirror's free-form `info` field.
 std::string extractAirDate(const std::string& info) {
@@ -765,15 +767,67 @@ std::vector<std::vector<BangumiItem>> BangumiApi::calendar(FetchReport* report) 
     FetchReport local;
     FetchReport* rep = report != nullptr ? report : &local;
 
-    const HttpResponse response =
-        bangumiGet(std::string(kBangumiNext) + "/p1/calendar", "/p1/calendar", bangumiHeaders(), rep);
-    if (response.ok()) {
-        week = parseCalendarDocument(parseOrNull(response.text));
-        if (calendarHasItems(week)) {
-            for (auto& day : week) OfflineData::applyLocalCovers(day);
-            return week;
+    struct Outcome {
+        bool ok = false;
+        bool skipped = false;
+        std::vector<std::vector<BangumiItem>> week;
+        std::string failure;
+        std::string skipDetail;
+    };
+    auto fetch = [](const std::string& url, const std::string& host, const char* mirrorRole) -> Outcome {
+        Outcome out;
+        if (sourceHealth().cooling(host)) {
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
         }
-        rep->addFailure("番剧日历", "返回内容无法解析");
+        const HttpResponse response = timedGet(url, bangumiHeaders(), 5000);
+        if (!response.ok()) {
+            out.failure = describeFailure(response);
+            sourceHealth().fail(host);
+            Logger::instance().warn("bangumi", std::string("calendar failed on ") + host + ": " +
+                                                 out.failure);
+            return out;
+        }
+        auto parsed = parseCalendarDocument(parseOrNull(response.text));
+        if (!calendarHasItems(parsed)) {
+            out.failure = "返回内容无法解析";
+            return out;
+        }
+        sourceHealth().ok(host);
+        for (auto& day : parsed) OfflineData::applyLocalCovers(day);
+        out.ok = true;
+        out.week = std::move(parsed);
+        (void)mirrorRole;
+        return out;
+    };
+
+    const std::string mirrorUrl = std::string(kBangumiMirror) + "/p1/calendar";
+    const std::string officialUrl = std::string(kBangumiNext) + "/p1/calendar";
+    Outcome mirror, official;
+    std::thread mirrorThread([&]() { mirror = fetch(mirrorUrl, "api.kazumi.fyi", "mirror"); });
+    std::thread officialThread([&]() { official = fetch(officialUrl, "next.bgm.tv", "official"); });
+    mirrorThread.join();
+    officialThread.join();
+
+    const bool mirrorFirst = preferBangumiMirror();
+    Outcome* first = mirrorFirst ? &mirror : &official;
+    Outcome* second = mirrorFirst ? &official : &mirror;
+    const std::string firstName = mirrorFirst ? "api.kazumi.fyi" : "next.bgm.tv";
+    const std::string secondName = mirrorFirst ? "next.bgm.tv" : "api.kazumi.fyi";
+    if (first->ok) {
+        rep->source = firstName;
+        return first->week;
+    }
+    if (second->ok) {
+        rep->source = secondName;
+        return second->week;
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        Outcome* outcome = i == 0 ? first : second;
+        const std::string& name = i == 0 ? firstName : secondName;
+        if (outcome->skipped) rep->addFailure(name, outcome->skipDetail);
+        else if (!outcome->failure.empty()) rep->addFailure(name, outcome->failure);
     }
 
     // No network host answered: fall back to the bundled weekly snapshot.
@@ -870,74 +924,93 @@ PopularResult BangumiApi::popular(const std::string& tag, int limit, int offset,
 
     if (force) sourceHealth().clear();
 
+    struct Attempt {
+        bool ok = false;
+        bool ran = false;
+        bool skipped = false;
+        std::vector<BangumiItem> items;
+        std::string source;
+        std::string failure;
+        std::string skipDetail;
+    };
+
     // 1) Kazumi's cached popularity mirror - the home page's native source.
-    auto attemptMirror = [&]() -> bool {
+    auto runMirror = [&]() -> Attempt {
+        Attempt out;
         if (!force && sourceHealth().cooling("api.kazumi.fyi")) {
-            rep.addFailure("api.kazumi.fyi", "近期请求失败，暂时跳过");
-            return false;
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
         }
+        out.ran = true;
         std::map<std::string, std::string> query;
         if (!tag.empty()) query["tag"] = tag;
         query["limit"] = std::to_string(limit);
         query["offset"] = std::to_string(offset);
         const std::string url =
             withQuery(std::string(kBangumiMirror) + "/kazumi/v1/popular/subjects", query);
-        const HttpResponse response = timedGet(url, bangumiHeaders());
+        const HttpResponse response = timedGet(url, bangumiHeaders(), 5000);
         if (!response.ok()) {
-            const std::string detail = describeFailure(response);
+            out.failure = describeFailure(response);
             sourceHealth().fail("api.kazumi.fyi");
-            Logger::instance().warn("bangumi", "popular mirror failed: " + detail + " (" + url + ")");
-            rep.addFailure("api.kazumi.fyi", detail);
-            return false;
+            Logger::instance().warn("bangumi", "popular mirror failed: " + out.failure + " (" + url + ")");
+            return out;
         }
         std::vector<BangumiItem> items = parseItemList(parseOrNull(response.text));
         if (items.empty()) {
-            rep.addFailure("api.kazumi.fyi", "返回空列表");
-            return false;
+            out.failure = "返回空列表";
+            return out;
         }
         sourceHealth().ok("api.kazumi.fyi");
         OfflineData::applyLocalCovers(items);
-        result.items = std::move(items);
-        rep.source = "镜像 api.kazumi.fyi";
-        return true;
+        out.ok = true;
+        out.items = std::move(items);
+        out.source = "镜像 api.kazumi.fyi";
+        return out;
     };
 
     // 2) Official trending list (anime only, no tag parameter).
-    auto attemptNext = [&]() -> bool {
-        if (!tag.empty()) return false;
+    auto runNext = [&]() -> Attempt {
+        Attempt out;
+        if (!tag.empty()) return out;  // tags only exist on the mirror
         if (!force && sourceHealth().cooling("next.bgm.tv")) {
-            rep.addFailure("next.bgm.tv", "近期请求失败，暂时跳过");
-            return false;
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
         }
+        out.ran = true;
         const std::string url = withQuery(
             std::string(kBangumiNext) + "/p1/trending/subjects",
             {{"type", "2"}, {"limit", std::to_string(limit)}, {"offset", std::to_string(offset)}});
-        const HttpResponse response = timedGet(url, bangumiHeaders());
+        const HttpResponse response = timedGet(url, bangumiHeaders(), 5000);
         if (!response.ok()) {
-            const std::string detail = describeFailure(response);
+            out.failure = describeFailure(response);
             sourceHealth().fail("next.bgm.tv");
-            Logger::instance().warn("bangumi", "popular next.bgm.tv failed: " + detail);
-            rep.addFailure("next.bgm.tv", detail);
-            return false;
+            Logger::instance().warn("bangumi", "popular next.bgm.tv failed: " + out.failure);
+            return out;
         }
         std::vector<BangumiItem> items = parseItemList(parseOrNull(response.text));
         if (items.empty()) {
-            rep.addFailure("next.bgm.tv", "返回空列表");
-            return false;
+            out.failure = "返回空列表";
+            return out;
         }
         sourceHealth().ok("next.bgm.tv");
         OfflineData::applyLocalCovers(items);
-        result.items = std::move(items);
-        rep.source = "官方 next.bgm.tv";
-        return true;
+        out.ok = true;
+        out.items = std::move(items);
+        out.source = "官方 next.bgm.tv";
+        return out;
     };
 
     // 3) Official v0 search sorted by rank - what Kazumi falls back to.
-    auto attemptSearch = [&]() -> bool {
+    auto runSearch = [&]() -> Attempt {
+        Attempt out;
         if (!force && sourceHealth().cooling("api.bgm.tv")) {
-            rep.addFailure("api.bgm.tv", "近期请求失败，暂时跳过");
-            return false;
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
         }
+        out.ran = true;
         SearchFilter filter;
         filter.keyword = "";
         filter.sort = "rank";
@@ -950,33 +1023,63 @@ PopularResult BangumiApi::popular(const std::string& tag, int limit, int offset,
                                           {{"limit", std::to_string(limit)},
                                            {"offset", std::to_string(offset)}});
         const HttpResponse response = timedPostJson(url, filter.toRequestBody(limit, offset),
-                                                    bangumiHeaders());
+                                                    bangumiHeaders(), 5500);
         if (!response.ok()) {
-            const std::string detail = describeFailure(response);
+            out.failure = describeFailure(response);
             sourceHealth().fail("api.bgm.tv");
-            Logger::instance().warn("bangumi", "popular api.bgm.tv search failed: " + detail);
-            rep.addFailure("api.bgm.tv", detail);
-            return false;
+            Logger::instance().warn("bangumi", "popular api.bgm.tv search failed: " + out.failure);
+            return out;
         }
         std::vector<BangumiItem> items = parseItemList(parseOrNull(response.text));
         if (items.empty()) {
-            rep.addFailure("api.bgm.tv", "返回空列表");
-            return false;
+            out.failure = "返回空列表";
+            return out;
         }
         sourceHealth().ok("api.bgm.tv");
         OfflineData::applyLocalCovers(items);
-        result.items = std::move(items);
-        rep.source = "官方 api.bgm.tv 排行";
-        return true;
+        out.ok = true;
+        out.items = std::move(items);
+        out.source = "官方 api.bgm.tv 排行";
+        return out;
     };
 
-    bool ok = false;
+    // All three sources are tried at the same time, so a page never waits for
+    // a slow host before asking the next one; the preferred order only decides
+    // which successful answer is shown. Worst case is the slowest timeout (5.5 s).
+    Attempt mirror, next, search;
+    std::thread mirrorThread([&]() { mirror = runMirror(); });
+    std::thread nextThread([&]() { next = runNext(); });
+    std::thread searchThread([&]() { search = runSearch(); });
+    mirrorThread.join();
+    nextThread.join();
+    searchThread.join();
+
+    std::vector<Attempt*> order;
     if (preferBangumiMirror()) {
-        ok = attemptMirror() || attemptNext() || attemptSearch();
+        order = {&mirror, &next, &search};
     } else {
-        ok = attemptNext() || attemptSearch() || attemptMirror();
+        order = {&next, &search, &mirror};
     }
-    if (ok) return result;
+    const char* labels[3] = {"api.kazumi.fyi", "next.bgm.tv", "api.bgm.tv"};
+    for (int i = 0; i < 3; ++i) {
+        Attempt* attempt = order[static_cast<size_t>(i)];
+        if (attempt->ok) {
+            result.items = attempt->items;
+            rep.source = attempt->source;
+            break;
+        }
+    }
+    if (!result.items.empty()) return result;
+
+    for (int i = 0; i < 3; ++i) {
+        Attempt* attempt = order[static_cast<size_t>(i)];
+        if (attempt->ok) continue;
+        if (attempt->skipped) {
+            rep.addFailure(labels[i], attempt->skipDetail);
+        } else if (attempt->ran && !attempt->failure.empty()) {
+            rep.addFailure(labels[i], attempt->failure);
+        }
+    }
 
     // 4) The bundled snapshot: the home page still has content offline.
     std::vector<BangumiItem> offline = OfflineData::popular(tag, limit, offset);
@@ -1030,86 +1133,130 @@ std::vector<BangumiItem> BangumiApi::byTag(const std::string& tag, int rank) {
 
 BangumiSearchPage BangumiApi::search(const SearchFilter& filter, int limit, int offset,
                                      FetchReport* report) {
-    BangumiSearchPage page;
     FetchReport local;
     FetchReport* rep = report != nullptr ? report : &local;
     const json body = filter.toRequestBody(limit, offset);
 
-    // 1) Official search.
-    {
+    struct Attempt {
+        int kind = 0;  // 0 official, 1 mirror, 2 local
+        bool ok = false;
+        bool ran = false;
+        bool skipped = false;
+        std::string failure;
+        std::string skipDetail;
+        std::string source;
+        BangumiSearchPage page;
+    };
+
+    auto runOfficial = [&]() -> Attempt {
+        Attempt out;
+        out.kind = 0;
+        if (sourceHealth().cooling("api.bgm.tv")) {
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
+        }
+        out.ran = true;
         const std::string url = withQuery(std::string(kBangumiApi) + "/v0/search/subjects",
                                           {{"limit", std::to_string(limit)},
                                            {"offset", std::to_string(offset)}});
-        if (sourceHealth().cooling("api.bgm.tv")) {
-            rep->addFailure("api.bgm.tv", "近期请求失败，暂时跳过");
-        } else {
-            const HttpResponse response = timedPostJson(url, body, bangumiHeaders(), 8000);
-            if (response.ok()) {
-                const json document = parseOrNull(response.text);
-                auto data = document.find("data");
-                if (data != document.end() && data->is_array()) {
-                    page.rawCount = jsonInt(document, "total", 0);
-                    for (const auto& entry : *data) {
-                        if (entry.is_object()) page.items.push_back(BangumiItem::fromJson(entry));
-                    }
-                    sourceHealth().ok("api.bgm.tv");
-                    OfflineData::applyLocalCovers(page.items);
-                    rep->source = "官方 api.bgm.tv";
-                    return page;
-                }
-                rep->addFailure("api.bgm.tv", "返回内容无法解析");
-            } else {
-                const std::string detail = describeFailure(response);
-                sourceHealth().fail("api.bgm.tv");
-                Logger::instance().warn("bangumi", "search failed on api.bgm.tv: " + detail);
-                rep->addFailure("api.bgm.tv", detail);
-            }
+        const HttpResponse response = timedPostJson(url, body, bangumiHeaders(), 5500);
+        if (!response.ok()) {
+            out.failure = describeFailure(response);
+            sourceHealth().fail("api.bgm.tv");
+            Logger::instance().warn("bangumi", "search failed on api.bgm.tv: " + out.failure);
+            return out;
         }
-    }
+        const json document = parseOrNull(response.text);
+        auto data = document.find("data");
+        if (data == document.end() || !data->is_array()) {
+            out.failure = "返回内容无法解析";
+            return out;
+        }
+        out.page.rawCount = jsonInt(document, "total", 0);
+        for (const auto& entry : *data) {
+            if (entry.is_object()) out.page.items.push_back(BangumiItem::fromJson(entry));
+        }
+        sourceHealth().ok("api.bgm.tv");
+        OfflineData::applyLocalCovers(out.page.items);
+        out.ok = true;
+        out.source = "官方 api.bgm.tv";
+        return out;
+    };
 
-    // 2) The mirror's search endpoint (needs a client signature; tried anyway).
-    {
+    auto runMirror = [&]() -> Attempt {
+        Attempt out;
+        out.kind = 1;
+        if (sourceHealth().cooling("api.kazumi.fyi")) {
+            out.skipped = true;
+            out.skipDetail = "近期请求失败，暂时跳过";
+            return out;
+        }
+        out.ran = true;
         const std::string url = withQuery(std::string(kBangumiMirror) + "/v0/search/subjects",
                                           {{"limit", std::to_string(limit)},
                                            {"offset", std::to_string(offset)}});
-        if (sourceHealth().cooling("api.kazumi.fyi")) {
-            rep->addFailure("api.kazumi.fyi（搜索）", "近期请求失败，暂时跳过");
-        } else {
-            const HttpResponse response = timedPostJson(url, body, bangumiHeaders(), 6000);
-            if (response.ok()) {
-                const json document = parseOrNull(response.text);
-                auto data = document.find("data");
-                if (data != document.end() && data->is_array() && !data->empty()) {
-                    page.rawCount = jsonInt(document, "total", 0);
-                    for (const auto& entry : *data) {
-                        if (entry.is_object()) page.items.push_back(BangumiItem::fromJson(entry));
-                    }
-                    sourceHealth().ok("api.kazumi.fyi");
-                    OfflineData::applyLocalCovers(page.items);
-                    rep->source = "镜像 api.kazumi.fyi";
-                    return page;
-                }
-                rep->addFailure("api.kazumi.fyi（搜索）", "HTTP " + std::to_string(response.status) +
-                                                                 "（搜索接口需要客户端签名）");
-            } else {
-                const std::string detail = describeFailure(response);
-                sourceHealth().fail("api.kazumi.fyi");
-                Logger::instance().warn("bangumi", "search failed on api.kazumi.fyi: " + detail);
-                rep->addFailure("api.kazumi.fyi（搜索）", detail);
-            }
+        const HttpResponse response = timedPostJson(url, body, bangumiHeaders(), 4000);
+        if (!response.ok()) {
+            out.failure = describeFailure(response);
+            sourceHealth().fail("api.kazumi.fyi");
+            Logger::instance().warn("bangumi", "search failed on api.kazumi.fyi: " + out.failure);
+            return out;
         }
-    }
+        const json document = parseOrNull(response.text);
+        auto data = document.find("data");
+        if (data == document.end() || !data->is_array() || data->empty()) {
+            out.failure = "HTTP " + std::to_string(response.status) + "（搜索接口需要客户端签名）";
+            return out;
+        }
+        out.page.rawCount = jsonInt(document, "total", 0);
+        for (const auto& entry : *data) {
+            if (entry.is_object()) out.page.items.push_back(BangumiItem::fromJson(entry));
+        }
+        sourceHealth().ok("api.kazumi.fyi");
+        OfflineData::applyLocalCovers(out.page.items);
+        out.ok = true;
+        out.source = "镜像 api.kazumi.fyi";
+        return out;
+    };
 
-    // 3) Local index: mirror catalogue when reachable plus the bundled snapshot.
-    bool usedMirror = false;
-    std::vector<BangumiItem> catalog = localCatalog(rep, usedMirror);
-    page = searchCatalog(catalog, filter, limit, offset);
-    OfflineData::applyLocalCovers(page.items);
-    rep->source = usedMirror ? "本地目录（镜像 + 离线数据）"
-                             : ("本地目录（离线数据 " + OfflineData::generatedAt() + "）");
-    Logger::instance().info("bangumi", "search: " + std::to_string(page.rawCount) +
-                                           " matches in " + std::to_string(catalog.size()) +
-                                           " local entries; " + rep->failureText());
+    auto runLocal = [&]() -> Attempt {
+        Attempt out;
+        out.kind = 2;
+        out.ran = true;
+        bool usedMirror = false;
+        std::vector<BangumiItem> catalog = localCatalog(nullptr, usedMirror);
+        out.page = searchCatalog(catalog, filter, limit, offset);
+        OfflineData::applyLocalCovers(out.page.items);
+        out.ok = true;
+        out.source = usedMirror ? "本地目录（镜像 + 离线数据）"
+                                : ("本地目录（离线数据 " + OfflineData::generatedAt() + "）");
+        return out;
+    };
+
+    // All three run together: a dead official host does not delay the local
+    // index behind a long wait, and the whole page finishes in about the
+    // slowest single timeout.
+    Attempt official, mirror, localAttempt;
+    std::thread officialThread([&]() { official = runOfficial(); });
+    std::thread mirrorThread([&]() { mirror = runMirror(); });
+    std::thread localThread([&]() { localAttempt = runLocal(); });
+    officialThread.join();
+    mirrorThread.join();
+    localThread.join();
+
+    Attempt* chosen = official.ok ? &official : (mirror.ok ? &mirror : &localAttempt);
+    if (chosen == &localAttempt) {
+        // Local results come with the failures of the remote search attempts.
+        if (official.skipped) rep->addFailure("api.bgm.tv", official.skipDetail);
+        else if (official.ran && !official.failure.empty()) rep->addFailure("api.bgm.tv", official.failure);
+        if (mirror.skipped) rep->addFailure("api.kazumi.fyi（搜索）", mirror.skipDetail);
+        else if (mirror.ran && !mirror.failure.empty()) rep->addFailure("api.kazumi.fyi（搜索）", mirror.failure);
+    }
+    rep->source = chosen->source;
+    BangumiSearchPage page = std::move(chosen->page);
+    Logger::instance().info("bangumi", "search: " + std::to_string(page.rawCount) + " matches via " +
+                                           rep->source + "; " + rep->failureText());
     return page;
 }
 

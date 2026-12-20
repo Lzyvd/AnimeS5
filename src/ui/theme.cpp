@@ -380,4 +380,42 @@ void refreshTheme() {
     Logger::instance().info("theme", "applied " + seedName + (dark ? " dark" : " light"));
 }
 
+const std::vector<UiScaleOption>& uiScaleOptions() {
+    static const std::vector<UiScaleOption> options = {
+        {"standard", "标准（100%）", 1920, 1080},
+        {"large", "大（114%）", 1680, 945},
+        {"xlarge", "特大（125%）", 1536, 864},
+    };
+    return options;
+}
+
+UiScaleOption currentUiScale() {
+    const std::string wanted =
+        Settings::instance().getString(settings::kUiScale, settings::kDefaultUiScale);
+    for (const auto& option : uiScaleOptions()) {
+        if (wanted == option.id) return option;
+    }
+    return uiScaleOptions().back();
+}
+
+void applyUiScaleSetting() {
+    const UiScaleOption option = currentUiScale();
+    brls::Application::ORIGINAL_WINDOW_WIDTH = option.width;
+    brls::Application::ORIGINAL_WINDOW_HEIGHT = option.height;
+    Logger::instance().info("ui", std::string("scale ") + option.id + " (" +
+                                      std::to_string(option.width) + "x" +
+                                      std::to_string(option.height) + " logical)");
+}
+
+void changeUiScale(const std::string& id) {
+    Settings& settings = Settings::instance();
+    settings.setString(settings::kUiScale, id);
+    settings.save();
+    applyUiScaleSetting();
+    if (brls::Application::windowWidth > 0 && brls::Application::windowHeight > 0) {
+        brls::Application::setWindowSize(brls::Application::windowWidth,
+                                         brls::Application::windowHeight);
+    }
+}
+
 }  // namespace animes5

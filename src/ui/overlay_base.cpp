@@ -104,16 +104,24 @@ SettingRow::SettingRow(const std::string& title, const std::string& description,
     this->setFocusable(true);
 
     auto* left = new brls::Box(brls::Axis::COLUMN);
+    // The text column takes whatever the value does not: without grow the
+    // row's intrinsic sizing can squeeze it and wrap titles like "标准（100%）"
+    // onto a second line.
+    left->setGrow(1.0f);
+    left->setShrink(1.0f);
+    left->setMarginRight(space::sm);
     auto* titleLabel = new brls::Label();
     titleLabel->setText(title);
     titleLabel->setFontSize(type::titleMedium);
     titleLabel->setTextColor(nvgColor(currentScheme().onSurface));
+    titleLabel->setSingleLine(true);
     left->addView(titleLabel);
     if (!description.empty()) {
         auto* descriptionLabel = new brls::Label();
         descriptionLabel->setText(description);
         descriptionLabel->setFontSize(type::bodySmall);
         descriptionLabel->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+        descriptionLabel->setWidthPercentage(100);
         left->addView(descriptionLabel);
     }
     this->addView(left);
@@ -121,6 +129,8 @@ SettingRow::SettingRow(const std::string& title, const std::string& description,
     valueLabel = new brls::Label();
     valueLabel->setFontSize(type::labelLarge);
     valueLabel->setTextColor(nvgColor(currentScheme().primary));
+    valueLabel->setSingleLine(true);
+    valueLabel->setMarginLeft(space::xs);
     this->addView(valueLabel);
 
     this->registerClickAction([action](brls::View*) {

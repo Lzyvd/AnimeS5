@@ -256,6 +256,8 @@ public:
 
     DetailOverlay(Shell* shell, const BangumiItem& item)
         : Overlay(item.displayName()), shell_(shell), item_(item) {
+        // The ambient backdrop follows the anime being looked at.
+        if (shell != nullptr && !item.imageUrl.empty()) shell->setBackdropCover(item.imageUrl);
         auto* content = this->content();
 
         auto* top = new brls::Box(brls::Axis::ROW);

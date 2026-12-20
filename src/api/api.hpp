@@ -115,6 +115,10 @@ struct PopularResult {
     FetchReport report;
 };
 
+/// Clears the per-host failure cooldown. Called when the proxy settings
+/// change, so the next load probes every source again through the new route.
+void resetNetworkHealth();
+
 /// Which Bangumi host a request goes to.
 namespace BangumiAcceleration {
 constexpr const char* kDirect = "direct";  ///< api.bgm.tv / next.bgm.tv

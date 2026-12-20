@@ -141,6 +141,9 @@ compile c11 "$title_dir/runtime_shims.c" "$work_dir/obj/runtime_shims.o"
 compile c++20 "$title_dir/crash_report.cpp" "$work_dir/obj/crash_report.o" -fexceptions
 compile c11 "$title_dir/locale_shims.c" "$work_dir/obj/locale_shims.o"
 compile c11 "$title_dir/libc_shims.c" "$work_dir/obj/libc_shims.o"
+# Name resolution on the console's sceNetResolver with a real deadline; replaces
+# the SDK libc's netdb.o whose lookup can block forever in a title sandbox.
+compile c11 "$title_dir/netdb_shims.c" "$work_dir/obj/netdb_shims.o"
 # The statically linked OpenGL implementation keeps its context in emulated TLS,
 # which the console does not implement.
 compile c11 "$title_dir/emutls.c" "$work_dir/obj/emutls.o"
@@ -249,7 +252,7 @@ write_import_slots() {
 app_libc="$work_dir/libc-app.a"
 cp -- "$PS5_PAYLOAD_SDK/target/lib/libc.a" "$app_libc"
 shim_objects="$work_dir/obj/runtime_shims.o $work_dir/obj/libc_shims.o \
-$work_dir/obj/locale_shims.o"
+$work_dir/obj/locale_shims.o $work_dir/obj/netdb_shims.o"
 "$llvm_bin/llvm-nm" --defined-only $shim_objects 2>/dev/null |
     sed 's/.* //' | sort -u > "$work_dir/libc-patch-shims.txt"
 "$llvm_bin/llvm-nm" --defined-only \
@@ -290,6 +293,9 @@ done
 # dlfcn.o drags the internal "__dlopen" helper in; the dynamic loader family
 # stays a plain (unused) import instead, as before libc was linked.
 "$PS5_PAYLOAD_SDK/bin/prospero-ar" d "$app_libc" dlfcn.o 2>/dev/null || true
+# netdb.o resolves names through sceNetResolver without a timeout; the app's
+# netdb_shims.o provides a bounded implementation instead.
+"$PS5_PAYLOAD_SDK/bin/prospero-ar" d "$app_libc" netdb.o 2>/dev/null || true
 
 radv_archive=${PS5_RADV_ARCHIVE:-$HOME/.cache/wiliwili-ps5/PS5_Vulkan/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a}
 radv_include=${PS5_RADV_INCLUDE:-$HOME/.cache/wiliwili-ps5/PS5_Vulkan/.deps/native/radv-release/include}
@@ -493,6 +499,7 @@ link_image() {
         "$work_dir/obj/app_heap.o" "$work_dir/obj/runtime_shims.o" \
         "$work_dir/obj/crash_report.o" \
         "$work_dir/obj/locale_shims.o" "$work_dir/obj/libc_shims.o" \
+        "$work_dir/obj/netdb_shims.o" \
         "$work_dir/obj/emutls.o" "$work_dir/obj/videodec2.o" \
         "$work_dir/obj/videodec2_slots.o" "$work_dir/obj/ime_slots.o" \
         "${radv_objects[@]}" "${objects[@]}" \

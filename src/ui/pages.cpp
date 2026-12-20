@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <map>
 
 #include <borealis.hpp>
@@ -65,7 +66,7 @@ private:
     brls::Box* current = nullptr;
 };
 
-/// Wraps a grid in a scrolling frame, which is what the pages need.
+/// Wraps content in a scrolling frame, which is what the pages need.
 brls::ScrollingFrame* makeScroller(brls::View* content) {
     auto* scroller = new brls::ScrollingFrame();
     scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
@@ -75,22 +76,111 @@ brls::ScrollingFrame* makeScroller(brls::View* content) {
     return scroller;
 }
 
-/// Builds a grid from a list of items, wrapping rows at `perRow`.
-void fillGrid(CardGrid* grid, const std::vector<BangumiItem>& items, int perRow,
-              const std::function<void(const BangumiItem&)>& onOpen) {
+/// Builds the list of items in the style chosen in the settings:
+///   card    - cover grid that fills the full width (columns computed from
+///             the logical canvas so there is no blank strip on the right);
+///   double  - two dense detail rows per line separated by a vertical rule;
+///   triple  - three dense rows per line with two vertical rules;
+///   detail  - one full-width horizontal row per item.
+brls::View* buildItemsView(const std::vector<BangumiItem>& items,
+                           const std::function<void(const BangumiItem&)>& onOpen) {
+    const std::string style = Settings::instance().getString(settings::kCardStyle, "card");
+    const Md3Scheme scheme = currentScheme();
+    const float logicalW = static_cast<float>(brls::Application::ORIGINAL_WINDOW_WIDTH);
+    const float contentW = logicalW - 2.0f * layout::sidePadding;
+
+    if (style == "detail") {
+        auto* list = new brls::Box(brls::Axis::COLUMN);
+        list->setWidthPercentage(100);
+        for (const auto& item : items) {
+            auto* row = new BangumiDetailRow(false);
+            row->setMarginBottom(space::xs);
+            row->setItem(item);
+            const BangumiItem copy = item;
+            row->registerClickAction([onOpen, copy](brls::View*) {
+                onOpen(copy);
+                return true;
+            });
+            list->addView(row);
+        }
+        return list;
+    }
+
+    if (style == "double" || style == "triple") {
+        const int perRow = style == "double" ? 2 : 3;
+        const float dividerW = 2.0f;
+        const float dividerGap = 8.0f;  // each side
+        const float totalDivider = static_cast<float>(perRow - 1) * (dividerW + 2.0f * dividerGap);
+        const float cellW = (contentW - totalDivider) / static_cast<float>(perRow);
+        auto* list = new brls::Box(brls::Axis::COLUMN);
+        list->setWidthPercentage(100);
+        for (size_t start = 0; start < items.size(); start += static_cast<size_t>(perRow)) {
+            auto* row = new brls::Box(brls::Axis::ROW);
+            row->setWidthPercentage(100);
+            row->setAlignItems(brls::AlignItems::STRETCH);
+            row->setMarginBottom(space::xs);
+            for (int col = 0; col < perRow; ++col) {
+                if (col > 0) {
+                    auto* divider = new brls::Rectangle();
+                    divider->setWidth(dividerW);
+                    divider->setMarginLeft(dividerGap);
+                    divider->setMarginRight(dividerGap);
+                    divider->setColor(nvgColor(scheme.outlineVariant.withAlpha(0.6f)));
+                    row->addView(divider);
+                }
+                const size_t index = start + static_cast<size_t>(col);
+                if (index >= items.size()) {
+                    auto* filler = new brls::Box();
+                    filler->setWidth(cellW);
+                    row->addView(filler);
+                    continue;
+                }
+                auto* cell = new brls::Box(brls::Axis::COLUMN);
+                cell->setWidth(cellW);
+                auto* itemRow = new BangumiDetailRow(true);
+                itemRow->setWidthPercentage(100);
+                itemRow->setItem(items[index]);
+                const BangumiItem copy = items[index];
+                itemRow->registerClickAction([onOpen, copy](brls::View*) {
+                    onOpen(copy);
+                    return true;
+                });
+                cell->addView(itemRow);
+                row->addView(cell);
+            }
+            list->addView(row);
+        }
+        return list;
+    }
+
+    // The cover grid: choose the column count that fills the content width,
+    // then size the cards so their row spans edge to edge.
+    const float gap = layout::cardGap;
+    int cols = static_cast<int>(
+        std::lround((contentW + gap) / (layout::cardWidth + gap)));
+    if (cols < 2) cols = 2;
+    if (cols > 9) cols = 9;
+    const float cardW = (contentW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+    const float cardH = cardW * layout::cardHeight / layout::cardWidth;
+    auto* grid = new CardGrid();
     grid->clear();
     for (size_t i = 0; i < items.size(); ++i) {
-        if (i % static_cast<size_t>(perRow) == 0) grid->beginRow();
+        if (i % static_cast<size_t>(cols) == 0) grid->beginRow();
         auto* card = new AsyncBangumiCard();
+        card->setCardMetrics(cardW, cardH);
+        const bool lastInRow =
+            ((i + 1) % static_cast<size_t>(cols) == 0) || (i + 1 == items.size());
+        card->setMarginRight(lastInRow ? 0.0f : gap);
         card->setItemWithCover(items[i]);
-        const BangumiItem item = items[i];
-        card->registerClickAction([onOpen, item](brls::View*) {
-            onOpen(item);
+        const BangumiItem copy = items[i];
+        card->registerClickAction([onOpen, copy](brls::View*) {
+            onOpen(copy);
             return true;
         });
         grid->add(card);
     }
     grid->endRow();
+    return grid;
 }
 
 /// The loading placeholder a page shows while its data is on the way.
@@ -105,12 +195,46 @@ brls::View* makeLoading() {
     spinner->setHeight(48.0f);
     box->addView(spinner);
     auto* label = new brls::Label();
-    label->setText("加载中…");
+    label->setText("加载中…（超时会显示错误代码）");
     label->setFontSize(type::bodyMedium);
     label->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
     label->setMarginTop(space::md);
     box->addView(label);
     return box;
+}
+
+/// A focusable banner that summarises a failed load; activating it opens the
+/// network diagnostics page with the complete per-source error-code list.
+brls::View* makeErrorBanner(Shell* shell, const std::string& summary,
+                            const std::string& details) {
+    const Md3Scheme scheme = currentScheme();
+    auto* banner = new brls::Box(brls::Axis::COLUMN);
+    banner->setWidthPercentage(100);
+    banner->setPadding(space::sm, space::lg, space::sm, space::lg);
+    banner->setMarginBottom(space::xs);
+    banner->setCornerRadius(shape::cornerLarge);
+    banner->setBackgroundColor(nvgColor(scheme.errorContainer));
+    banner->setFocusable(true);
+
+    auto* title = new brls::Label();
+    title->setText("网络加载失败 · 按 A 查看完整错误代码与联网测试");
+    title->setFontSize(type::titleSmall);
+    title->setTextColor(nvgColor(scheme.onErrorContainer));
+    banner->addView(title);
+
+    auto* line = new brls::Label();
+    line->setText(utf8Truncate(summary, 120));
+    line->setFontSize(type::bodySmall);
+    line->setTextColor(nvgColor(scheme.onErrorContainer));
+    line->setMarginTop(space::xxs);
+    line->setWidthPercentage(100);
+    banner->addView(line);
+
+    banner->registerClickAction([shell, details](brls::View*) {
+        openNetworkTestOverlay(shell, details);
+        return true;
+    });
+    return banner;
 }
 
 // ------------------------------------------------------------ recommend ---
@@ -232,7 +356,17 @@ private:
         auto aliveFlag = alive;
         ThreadPool::instance().postThen<PopularResult>(
             [tag, currentOffset, force]() {
-                return BangumiApi::instance().popular(tag, 24, currentOffset, force);
+                try {
+                    return BangumiApi::instance().popular(tag, 24, currentOffset, force);
+                } catch (const std::exception& error) {
+                    PopularResult failed;
+                    failed.report.addFailure("首页加载", std::string("内部错误：") + error.what());
+                    return failed;
+                } catch (...) {
+                    PopularResult failed;
+                    failed.report.addFailure("首页加载", "错误代码 -3（内部未知错误）");
+                    return failed;
+                }
             },
             [this, aliveFlag, currentOffset, gen](PopularResult result) {
                 brls::sync([this, aliveFlag, currentOffset, gen, result = std::move(result)]() {
@@ -255,6 +389,19 @@ private:
                     render();
                 });
             });
+
+        // A hard watchdog: even if a worker never calls back, the spinner
+        // (or the refresh notice) turns into a timeout error with a code.
+        auto aliveGuard = alive;
+        brls::delay(15000, [this, aliveGuard, gen, currentOffset]() {
+            if (!aliveGuard->load() || gen != generation || !loading) return;
+            loading = false;
+            provisional = false;
+            report = FetchReport{};
+            report.addFailure("首页加载", "错误代码 28（请求超时：15 秒内没有完成）");
+            Logger::instance().warn("bangumi", "popular watchdog timeout");
+            render();
+        });
     }
 
     void render() {
@@ -265,14 +412,13 @@ private:
             notice->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
             notice->setVisibility(brls::Visibility::VISIBLE);
         } else if (report.hasFailures()) {
-            const std::string text =
+            notice->setVisibility(brls::Visibility::GONE);
+            const std::string summary =
                 report.offline
                     ? ("当前显示内置离线榜单（" + OfflineData::generatedAt() +
                        "）。网络加载失败：" + report.failureText())
                     : ("部分数据源失败：" + report.failureText());
-            notice->setText(utf8Truncate(text, 120));
-            notice->setTextColor(nvgColor(currentScheme().error));
-            notice->setVisibility(brls::Visibility::VISIBLE);
+            body->addView(makeErrorBanner(shell_, summary, report.failureText()));
         } else {
             notice->setVisibility(brls::Visibility::GONE);
         }
@@ -282,19 +428,18 @@ private:
             empty->setTitle("无法加载首页");
             const std::string detail =
                 report.hasFailures() ? report.failureText() : "没有获取到番剧数据";
-            empty->setMessage("网络加载失败，错误代码：" + utf8Truncate(detail, 150));
+            empty->setMessage("网络加载失败：" + utf8Truncate(detail, 180));
             empty->setRetry([this]() {
                 items.clear();
                 offset = 0;
-                load();
+                load(true);
             });
             body->addView(empty);
             return;
         }
 
-        auto* grid = new CardGrid();
-        fillGrid(grid, items, 6, [this](const BangumiItem& item) { openDetail(shell_, item); });
-        body->addView(makeScroller(grid));
+        body->addView(makeScroller(buildItemsView(
+            items, [this](const BangumiItem& item) { openDetail(shell_, item); })));
     }
 };
 
@@ -464,8 +609,19 @@ private:
             .postThen<std::pair<BangumiSearchPage, FetchReport>>(
                 [current]() {
                     FetchReport report;
-                    BangumiSearchPage page = BangumiApi::instance().search(current, 20, 0, &report);
-                    return std::make_pair(std::move(page), std::move(report));
+                    try {
+                        BangumiSearchPage page =
+                            BangumiApi::instance().search(current, 20, 0, &report);
+                        return std::make_pair(std::move(page), std::move(report));
+                    } catch (const std::exception& error) {
+                        report = FetchReport{};
+                        report.addFailure("搜索", std::string("内部错误：") + error.what());
+                        return std::make_pair(BangumiSearchPage{}, std::move(report));
+                    } catch (...) {
+                        report = FetchReport{};
+                        report.addFailure("搜索", "错误代码 -3（内部未知错误）");
+                        return std::make_pair(BangumiSearchPage{}, std::move(report));
+                    }
                 },
                 [this, aliveFlag, generation](std::pair<BangumiSearchPage, FetchReport> outcome) {
                     brls::sync([this, aliveFlag, generation, outcome = std::move(outcome)]() {
@@ -478,14 +634,24 @@ private:
                         render();
                     });
                 });
+        auto aliveGuard = alive;
+        brls::delay(15000, [this, aliveGuard, generation]() {
+            if (!aliveGuard->load() || generation != searchGeneration || !loading) return;
+            loading = false;
+            lastReport = FetchReport{};
+            lastReport.addFailure("搜索", "错误代码 28（请求超时：15 秒内没有完成）");
+            Logger::instance().warn("bangumi", "search watchdog timeout");
+            render();
+        });
     }
 
     void render() {
         body->clearViews();
         if (lastReport.hasFailures()) {
-            const std::string text = "网络加载失败：" + lastReport.failureText();
-            notice->setText(utf8Truncate(text, 120));
-            notice->setVisibility(brls::Visibility::VISIBLE);
+            notice->setVisibility(brls::Visibility::GONE);
+            body->addView(makeErrorBanner(
+                shell_, "已使用" + lastReport.source + "：" + lastReport.failureText(),
+                lastReport.failureText()));
         } else {
             notice->setVisibility(brls::Visibility::GONE);
         }
@@ -502,9 +668,8 @@ private:
             return;
         }
 
-        auto* grid = new CardGrid();
-        fillGrid(grid, items, 6, [this](const BangumiItem& item) { openDetail(shell_, item); });
-        body->addView(makeScroller(grid));
+        body->addView(makeScroller(buildItemsView(
+            items, [this](const BangumiItem& item) { openDetail(shell_, item); })));
     }
 };
 
@@ -626,11 +791,23 @@ private:
             .postThen<std::pair<std::vector<std::vector<BangumiItem>>, FetchReport>>(
                 [currentSeason]() {
                     FetchReport fetched;
-                    std::vector<std::vector<BangumiItem>> result =
-                        currentSeason.empty()
-                            ? BangumiApi::instance().calendar(&fetched)
-                            : BangumiApi::instance().calendarBySeason(currentSeason, &fetched);
-                    return std::make_pair(std::move(result), std::move(fetched));
+                    try {
+                        std::vector<std::vector<BangumiItem>> result =
+                            currentSeason.empty()
+                                ? BangumiApi::instance().calendar(&fetched)
+                                : BangumiApi::instance().calendarBySeason(currentSeason, &fetched);
+                        return std::make_pair(std::move(result), std::move(fetched));
+                    } catch (const std::exception& error) {
+                        fetched = FetchReport{};
+                        fetched.addFailure("时间表", std::string("内部错误：") + error.what());
+                        return std::make_pair(std::vector<std::vector<BangumiItem>>(7),
+                                              std::move(fetched));
+                    } catch (...) {
+                        fetched = FetchReport{};
+                        fetched.addFailure("时间表", "错误代码 -3（内部未知错误）");
+                        return std::make_pair(std::vector<std::vector<BangumiItem>>(7),
+                                              std::move(fetched));
+                    }
                 },
                 [this, aliveFlag, gen](std::pair<std::vector<std::vector<BangumiItem>>, FetchReport> outcome) {
                     brls::sync([this, aliveFlag, gen, outcome = std::move(outcome)]() {
@@ -643,6 +820,16 @@ private:
                         render();
                     });
                 });
+        auto aliveGuard = alive;
+        brls::delay(15000, [this, aliveGuard, gen]() {
+            if (!aliveGuard->load() || gen != generation || !loading) return;
+            loading = false;
+            provisional = false;
+            report = FetchReport{};
+            report.addFailure("时间表", "错误代码 28（请求超时：15 秒内没有完成）");
+            Logger::instance().warn("bangumi", "calendar watchdog timeout");
+            render();
+        });
     }
 
     void selectWeekday(int index) {
@@ -680,14 +867,13 @@ private:
             notice->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
             notice->setVisibility(brls::Visibility::VISIBLE);
         } else if (report.hasFailures()) {
-            const std::string text =
+            notice->setVisibility(brls::Visibility::GONE);
+            const std::string summary =
                 report.offline
                     ? ("当前显示内置离线时间表（" + OfflineData::generatedAt() +
                        "）。网络加载失败：" + report.failureText())
                     : ("部分数据源失败：" + report.failureText());
-            notice->setText(utf8Truncate(text, 120));
-            notice->setTextColor(nvgColor(currentScheme().error));
-            notice->setVisibility(brls::Visibility::VISIBLE);
+            body->addView(makeErrorBanner(shell_, summary, report.failureText()));
         } else {
             notice->setVisibility(brls::Visibility::GONE);
         }
@@ -713,9 +899,8 @@ private:
             return;
         }
 
-        auto* grid = new CardGrid();
-        fillGrid(grid, day, 6, [this](const BangumiItem& item) { openDetail(shell_, item); });
-        body->addView(makeScroller(grid));
+        body->addView(makeScroller(buildItemsView(
+            day, [this](const BangumiItem& item) { openDetail(shell_, item); })));
     }
 };
 
@@ -814,8 +999,6 @@ private:
             return;
         }
 
-        auto* grid = new CardGrid();
-        grid->clear();
         std::vector<BangumiItem> items;
         items.reserve(filtered.size());
         for (const auto& entry : filtered) {
@@ -828,8 +1011,8 @@ private:
             item.score = entry.score;
             items.push_back(item);
         }
-        fillGrid(grid, items, 6, [this](const BangumiItem& item) { openDetail(shell_, item); });
-        body->addView(makeScroller(grid));
+        body->addView(makeScroller(buildItemsView(
+            items, [this](const BangumiItem& item) { openDetail(shell_, item); })));
     }
 };
 

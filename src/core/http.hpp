@@ -43,6 +43,12 @@ struct HttpResponse {
 /// Human readable Chinese label for a libcurl error code.
 std::string curlErrorText(int code);
 
+/// Resolves `host` to an IPv4 string with a bounded lookup (sceNetResolver on
+/// the console, getaddrinfo elsewhere). Returns false and fills `curlCode` (6)
+/// and `detail` on failure; `elapsedMs` reports how long it took either way.
+bool resolveHost(const std::string& host, std::string& ip, int& curlCode, std::string& detail,
+                 int& elapsedMs);
+
 /// Progress callback: returns false to abort the transfer.
 using HttpProgress = std::function<bool(size_t downloaded, size_t total)>;
 

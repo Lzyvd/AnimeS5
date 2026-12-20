@@ -28,4 +28,9 @@ void openRuleEditorOverlay(Shell* shell, const Plugin* plugin);
 /// A settings sub-page, selected by id.
 void openSettingsOverlay(Shell* shell, const std::string& id);
 
+/// The network diagnostics page: proxy summary, DNS, HTTPS probes, clock
+/// calibration. `failureContext` (optional) lists a failed page load's error
+/// codes at the top.
+void openNetworkTestOverlay(Shell* shell, const std::string& failureContext = "");
+
 }  // namespace animes5

@@ -62,6 +62,10 @@ constexpr const char* kPlayerAutoSkip = "player_auto_skip";
 constexpr const char* kPlayerLowMemory = "player_low_memory";
 constexpr const char* kPlayerDefaultQuality = "player_default_quality";
 
+constexpr const char* kUiScale = "ui_scale";                  // "standard" | "large" | "xlarge"
+constexpr const char* kDefaultUiScale = "xlarge";
+constexpr const char* kCardStyle = "card_style";              // "card" | "double" | "triple" | "detail"
+constexpr const char* kBackground = "background_style";       // "gradient" | "plain"
 constexpr const char* kThemeMode = "theme_mode";              // "dark" | "light" | "follow"
 constexpr const char* kThemeColor = "theme_color";            // seed colour name
 constexpr const char* kNsfwEnabled = "nsfw_enabled";

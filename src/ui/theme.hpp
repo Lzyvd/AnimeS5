@@ -5,6 +5,7 @@
 // application the way MD3 intends.
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,24 @@ void applySchemeToBorealis(const Md3Scheme& scheme);
 
 /// Re-reads the settings and re-applies the theme.
 void refreshTheme();
+
+/// The interface scale choices. borealis lays the UI out on a logical canvas
+/// and scales it to the physical window (3840x2160 on the console's 4K
+/// output); a smaller canvas therefore makes every text and control larger.
+struct UiScaleOption {
+    const char* id;
+    const char* label;
+    uint32_t width;
+    uint32_t height;
+};
+
+const std::vector<UiScaleOption>& uiScaleOptions();
+UiScaleOption currentUiScale();
+/// Sets ORIGINAL_WINDOW_WIDTH/HEIGHT from the ui_scale setting. Call before
+/// the window is created.
+void applyUiScaleSetting();
+/// Switches to `id` (saved to the settings) and updates the running window.
+void changeUiScale(const std::string& id);
 
 /// Typography, following the MD3 type scale.
 namespace type {

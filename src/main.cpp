@@ -19,6 +19,7 @@
 #include "core/http.hpp"
 #include "core/image_cache.hpp"
 #include "core/logger.hpp"
+#include "core/net_config.hpp"
 #include "core/store.hpp"
 #include "core/util.hpp"
 #include "rule/rule_engine.hpp"
@@ -154,33 +155,10 @@ void ensureFonts() {
                                          " material=" + std::to_string(material));
 }
 
-/// Applies the network settings the user chose, so every request from the
-/// first frame onwards already honours them.
-void applyNetworkSettings() {
-    using namespace animes5;
-    Settings& settings = Settings::instance();
-
-    ProxyConfig proxy;
-    const std::string type = settings.getString(settings::kProxyType, "none");
-    if (type == "http") proxy.type = ProxyConfig::Type::Http;
-    if (type == "socks5") proxy.type = ProxyConfig::Type::Socks5;
-    proxy.host = settings.getString(settings::kProxyHost);
-    proxy.port = settings.getInt(settings::kProxyPort, 0);
-    proxy.username = settings.getString(settings::kProxyUsername);
-    proxy.password = settings.getString(settings::kProxyPassword);
-    HttpClient::instance().setProxy(proxy);
-
-    HttpClient::instance().setCookieJarPath(paths::cacheDirectory() + "/cookies.txt");
-}
-
 }  // namespace
 
 int main(int argc, char* argv[]) {
     using namespace animes5;
-    // The interface is laid out on a 1920x1080 canvas; borealis scales it to
-    // the real window (1920x1080 = 1x, 3840x2160 = 2x).
-    brls::Application::ORIGINAL_WINDOW_WIDTH = 1920;
-    brls::Application::ORIGINAL_WINDOW_HEIGHT = 1080;
     markStage("animes5: main");
 
 #ifdef PS5
@@ -233,7 +211,12 @@ int main(int argc, char* argv[]) {
     Settings::instance().load();
     Logger::instance().info("app", "settings loaded");
 
-    applyNetworkSettings();
+    // The interface is laid out on a logical canvas chosen by the ui_scale
+    // setting; borealis scales it to the real window (the 4K console output
+    // is 3840x2160, e.g. 1536x864 logical = 2.5x crisp scaling). Must run
+    // after the settings are loaded and before the window is created.
+    animes5::applyUiScaleSetting();
+    animes5::applyNetworkSettings();
 
     // The stores are read once so every page sees the same data.
     PluginRepository::instance().load();
