@@ -109,8 +109,13 @@ bool fsutil::writeFileAtomic(const std::string& path, const std::string& content
 
 std::vector<std::string> fsutil::listDirectory(const std::string& path) {
     std::vector<std::string> names;
+    errno = 0;
     DIR* dir = ::opendir(path.c_str());
-    if (dir == nullptr) return names;
+    if (dir == nullptr) {
+        Logger::instance().warn("fs", "opendir " + path + " failed: errno " +
+                                           std::to_string(errno));
+        return names;
+    }
     while (struct dirent* entry = ::readdir(dir)) {
         const std::string name = entry->d_name;
         if (name == "." || name == "..") continue;

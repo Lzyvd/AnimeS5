@@ -381,21 +381,26 @@ void refreshTheme() {
 }
 
 const std::vector<UiScaleOption>& uiScaleOptions() {
+    // Five even steps: 100% is the 1080p design canvas, 200% halves it.
     static const std::vector<UiScaleOption> options = {
-        {"standard", "标准（100%）", 1920, 1080},
-        {"large", "大（114%）", 1680, 945},
-        {"xlarge", "特大（125%）", 1536, 864},
+        {"standard", "100%", 1920, 1080},
+        {"xlarge", "125%", 1536, 864},
+        {"xxlarge", "150%", 1280, 720},
+        {"huge", "175%", 1097, 617},
+        {"ultra", "200%", 960, 540},
     };
     return options;
 }
 
 UiScaleOption currentUiScale() {
-    const std::string wanted =
+    std::string wanted =
         Settings::instance().getString(settings::kUiScale, settings::kDefaultUiScale);
+    // Migrate the removed 114% option to the 125% step.
+    if (wanted == "large") wanted = "xlarge";
     for (const auto& option : uiScaleOptions()) {
         if (wanted == option.id) return option;
     }
-    return uiScaleOptions().back();
+    return uiScaleOptions()[1];  // 125%
 }
 
 void applyUiScaleSetting() {

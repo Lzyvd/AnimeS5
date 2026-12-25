@@ -360,7 +360,12 @@ HttpResponse HttpClient::send(const HttpRequest& request) {
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &headers);
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");  // gzip/deflate/br/zstd
+    // Only gzip/deflate. The console's static zstd path crashes the title
+    // (SIGSEGV into a data section) as soon as a CDN answers
+    // `Content-Encoding: zstd` (gh-proxy.org, dm84.top, cyfz video_detail...),
+    // so zstd is deliberately not advertised; every server still compresses
+    // with gzip when asked for it.
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(request.timeoutMs));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
                      static_cast<long>(request.connectTimeoutMs));

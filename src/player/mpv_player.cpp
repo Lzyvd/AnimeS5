@@ -231,7 +231,7 @@ bool MpvPlayer::initialize() {
     // the hardware path is never used (and software 1080p is far too slow).
     const bool hardware = Settings::instance().getBool(settings::kPlayerHardwareDecode, true);
     if (hardware) {
-        mpv_set_option_string(handle, "vd", "h264_ps5,hevc_ps5,");
+        mpv_set_option_string(handle, "vd", "h264_ps5,hevc_ps5,h264,hevc");
     } else {
         mpv_set_option_string(handle, "vd", "!h264_ps5,!hevc_ps5,auto");
     }
@@ -457,7 +457,7 @@ void MpvPlayer::addSubtitle(const std::string& url, const std::string& title) {
 void MpvPlayer::setHardwareDecode(bool enabled) {
 #ifdef PS5
     // Decoder selection on the console goes through `vd`, not hwdec.
-    impl_->setString("vd", enabled ? "h264_ps5,hevc_ps5," : "!h264_ps5,!hevc_ps5,auto");
+    impl_->setString("vd", enabled ? "h264_ps5,hevc_ps5,h264,hevc" : "h264,hevc");
 #else
     impl_->setString("hwdec", enabled ? "auto-safe" : "no");
 #endif

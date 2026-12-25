@@ -447,7 +447,14 @@ private:
             });
         });
 
-        resolveAndPlay();
+        if (item_.id <= 0) {
+            // Playback test: item.id 0 means a local file, not an episode of a
+            // rule; open it directly without danmaku or a rule lookup.
+            statusLabel->setText("正在播放内置测试视频…");
+            player_->open(episodeUrl_);
+        } else {
+            resolveAndPlay();
+        }
     }
 
     void resolveAndPlay() {
@@ -506,7 +513,8 @@ private:
         timeLabel->setText(text);
 
         if (state.loaded && !state.buffering) {
-            statusLabel->setText(episodeName_ + " · " + pluginName_);
+            statusLabel->setText(pluginName_.empty() ? episodeName_ + " · 播放正常"
+                                                     : episodeName_ + " · " + pluginName_);
         }
 
         // Progress is written every ten seconds of playback, not every frame.
@@ -627,6 +635,29 @@ private:
 };
 
 }  // namespace
+
+void openPlaybackTestOverlay(Shell* shell) {
+    if (shell == nullptr) return;
+    const std::vector<std::string> candidates = {
+        paths::assetsRoot() + "/media/playtest.mp4",
+        std::string("/app0/resources/media/playtest.mp4"),
+        std::string("resources/media/playtest.mp4"),
+    };
+    std::string videoPath;
+    for (const auto& candidate : candidates) {
+        if (fsutil::exists(candidate)) {
+            videoPath = candidate;
+            break;
+        }
+    }
+    if (videoPath.empty()) videoPath = candidates.front();
+    Logger::instance().info("player", "playback test: " + videoPath);
+    BangumiItem item;
+    item.name = "播放测试";
+    item.nameCn = "播放测试";
+    auto* overlay = new PlayerOverlay(shell, item, "", videoPath, "内置测试视频", 0, {}, {}, "");
+    shell->pushOverlay(overlay);
+}
 
 void openPlayerOverlay(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                        const std::string& episodeUrl, const std::string& episodeName,

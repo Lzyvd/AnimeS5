@@ -217,6 +217,8 @@ int main(int argc, char* argv[]) {
     // after the settings are loaded and before the window is created.
     animes5::applyUiScaleSetting();
     animes5::applyNetworkSettings();
+    // curl_global_init on the main thread, before any worker uses the client.
+    (void)HttpClient::instance();
 
     // The stores are read once so every page sees the same data.
     PluginRepository::instance().load();

@@ -28,9 +28,17 @@ namespace {
 /// An HTML document parsed by libxml2, with its XPath context. The document is
 /// freed with the object; every node pointer handed out stays valid while the
 /// object lives.
+/// libxml2's global state has to be initialised once, before any worker thread
+/// parses: concurrent first calls race inside the library and corrupt memory.
+void ensureXmlRuntime() {
+    static std::once_flag once;
+    std::call_once(once, []() { xmlInitParser(); });
+}
+
 class HtmlDocument {
 public:
     explicit HtmlDocument(const std::string& html) {
+        ensureXmlRuntime();
         // HTML_PARSE_NOERROR/NOWARNING keep malformed pages from spamming the
         // log; RECOVER is what lets a half-broken page still yield results.
         const int options = HTML_PARSE_RECOVER | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING |
@@ -106,6 +114,56 @@ std::string nodeFragment(xmlNodePtr node) {
     return out.size() > 400 ? out.substr(0, 400) + "…" : out;
 }
 
+/// Rewrites a node-relative selector so a leading `/` or `//` stays inside the
+/// current node. Kazumi rules write item fields (searchName / searchResult) and
+/// chapterResult relative to each list node, using "//a" or "/div/text()" to
+/// mean a descendant of that node; in libxml2 those start at the document root
+/// instead. Every top-level `|` branch is rewritten: "//x" -> ".//x",
+/// "/x" -> "./x". Selectors used at document level (searchList, chapterRoads)
+/// are not passed through this.
+std::string relativeXPath(const std::string& expression) {
+    std::string out;
+    out.reserve(expression.size() + 8);
+    int brackets = 0;
+    int parens = 0;
+    char quote = 0;
+    size_t start = 0;
+    auto rewriteBranch = [&out](const std::string& branch) {
+        size_t first = branch.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+            out += branch;
+            return;
+        }
+        const bool startsSlash = branch[first] == '/';
+        out += branch.substr(0, first);
+        if (startsSlash) out += '.';
+        out += branch.substr(first);
+    };
+    for (size_t i = 0; i <= expression.size(); ++i) {
+        const char c = i < expression.size() ? expression[i] : '|';
+        if (quote != 0) {
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            continue;
+        }
+        if (c == '[') ++brackets;
+        else if (c == ']' && brackets > 0) --brackets;
+        else if (c == '(') ++parens;
+        else if (c == ')' && parens > 0) --parens;
+        if (c == '|' && brackets == 0 && parens == 0) {
+            if (i == expression.size()) break;
+            rewriteBranch(expression.substr(start, i - start));
+            out += '|';
+            start = i + 1;
+        }
+    }
+    rewriteBranch(expression.substr(start));
+    return out;
+}
+
 /// Runs `expression` and collects the matched nodes. `ok` reports whether the
 /// expression itself was usable, which is different from "matched nothing".
 std::vector<xmlNodePtr> selectNodes(const HtmlDocument& document, const std::string& expression,
@@ -138,7 +196,7 @@ xmlNodePtr selectFirst(const HtmlDocument& document, xmlNodePtr parent,
     // way it does in Kazumi, where each list node is queried on its own.
     const xmlNodePtr previous = document.context()->node;
     document.context()->node = parent;
-    xmlXPathObjectPtr result = document.eval(expression);
+    xmlXPathObjectPtr result = document.eval(relativeXPath(expression));
     document.context()->node = previous;
 
     if (result == nullptr) return nullptr;
@@ -470,6 +528,29 @@ std::string normalizeEpisodeUrl(const std::string& baseUrl, const std::string& r
     return buildUrl(parts);
 }
 
+/// Decodes percent escapes and '+' (the form/query encoding urlEncode produces)
+/// so a POST form value that was rendered into a query string is not encoded a
+/// second time when the request body is built.
+std::string percentDecode(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i) {
+        const char c = value[i];
+        if (c == '+') {
+            out += ' ';
+        } else if (c == '%' && i + 2 < value.size() &&
+                   std::isxdigit(static_cast<unsigned char>(value[i + 1])) &&
+                   std::isxdigit(static_cast<unsigned char>(value[i + 2]))) {
+            const std::string hex = value.substr(i + 1, 2);
+            out += static_cast<char>(std::stoi(hex, nullptr, 16));
+            i += 2;
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 std::string episodeUrlKey(const std::string& url) {
     size_t pathEnd = url.size();
     for (const char* separator : {"?", "#"}) {
@@ -574,9 +655,10 @@ PreparedRuleRequest XPathRuleStrategy::prepareSearchRequest(const RuleExecutionC
         for (const auto& pair : split(parts.query, '&')) {
             const size_t equals = pair.find('=');
             if (equals == std::string::npos) {
-                fields[pair] = "";
+                fields[percentDecode(pair)] = "";
             } else {
-                fields[pair.substr(0, equals)] = pair.substr(equals + 1);
+                fields[percentDecode(pair.substr(0, equals))] =
+                    percentDecode(pair.substr(equals + 1));
             }
         }
     }
@@ -739,7 +821,7 @@ RuleChapterResult XPathRuleStrategy::parseChapters(const std::string& raw,
         if (document.context() != nullptr) {
             const xmlNodePtr previous = document.context()->node;
             document.context()->node = roadNodes[roadIndex];
-            episodes = selectNodes(document, config.chapterResult, episodesOk);
+            episodes = selectNodes(document, relativeXPath(config.chapterResult), episodesOk);
             document.context()->node = previous;
         }
         if (!episodesOk && !trim(config.chapterResult).empty()) {
@@ -997,23 +1079,30 @@ std::string resolveEpisodeUrl(const ApiChapterConfig& config,
     if (!error.empty()) return "";
 
     // Merge the template's own query with the rendered one, rendered wins.
-    std::map<std::string, std::string> merged;
+    // The template path was rendered with encoding on, so its query is already
+    // safe to keep; the config-provided query values are still raw and have to
+    // be percent-encoded before they reach the URL.
+    std::map<std::string, std::string> existing;
     if (parts.hasQuery) {
         for (const auto& pair : split(parts.query, '&')) {
             const size_t equals = pair.find('=');
             if (equals == std::string::npos) {
-                merged[pair] = "";
+                existing[pair] = "";
             } else {
-                merged[pair.substr(0, equals)] = pair.substr(equals + 1);
+                existing[pair.substr(0, equals)] = pair.substr(equals + 1);
             }
         }
     }
-    for (const auto& entry : renderedQuery) merged[entry.first] = entry.second;
+    for (const auto& entry : renderedQuery) existing.erase(entry.first);
 
     std::string query;
-    for (const auto& entry : merged) {
+    for (const auto& entry : existing) {
         if (!query.empty()) query += "&";
         query += entry.first + "=" + entry.second;
+    }
+    for (const auto& entry : renderedQuery) {
+        if (!query.empty()) query += "&";
+        query += urlEncode(entry.first) + "=" + urlEncode(entry.second);
     }
     parts.query = query;
     parts.hasQuery = !query.empty();
@@ -1069,7 +1158,11 @@ RuleChapterResult ApiRuleStrategy::parseChapters(const std::string& raw,
             stringValue(JsonPath::readFirst(document, config.roadNamesPath));
         const std::string episodesValue =
             stringValue(JsonPath::readFirst(document, config.roadEpisodesPath));
-        if (episodesValue.empty()) return result;
+        if (episodesValue.empty()) {
+            result.error.kind = RuleErrorKind::ChapterError;
+            result.error.message = "章节接口没有返回剧集数据";
+            return result;
+        }
 
         // The separators are multi-character strings, so the splitting is done
         // by hand rather than through the single-character helper.
@@ -1221,6 +1314,10 @@ std::string defaultExecutor(const PreparedRuleRequest& request, const Plugin& pl
     httpRequest.method = request.method;
     httpRequest.url = request.url;
     httpRequest.useCookies = request.includeCookies;
+    // Rule engines ran with the generic 20 s default, leaving a source search
+    // stuck behind an unreachable site; bound them per request instead.
+    httpRequest.timeoutMs = 12000;
+    httpRequest.connectTimeoutMs = 6000;
 
     // Header names are lower-cased so a rule-supplied "User-Agent" replaces
     // ours instead of being sent as a second, conflicting header.
@@ -1303,12 +1400,14 @@ RuleSearchResult RuleEngine::search(const Plugin& plugin, const std::string& key
     parsed.error.pluginName = plugin.name;
     if (parsed.error.httpStatus == 0) parsed.error.httpStatus = sendError.httpStatus;
     // A non-2xx answer explains itself: say so instead of "not valid JSON".
-    if (!parsed.error.ok() && parsed.error.httpStatus >= 400) {
-        parsed.error.message += "（HTTP " + std::to_string(parsed.error.httpStatus) + "）";
-    }
-    if (parsed.error.kind == RuleErrorKind::NoResult) parsed.error.message = plugin.name + " 没有返回搜索结果";
-    if (parsed.error.kind == RuleErrorKind::CaptchaRequired) {
+    const bool hasHttpError = !parsed.error.ok() && parsed.error.httpStatus >= 400;
+    if (parsed.error.kind == RuleErrorKind::NoResult) {
+        parsed.error.message = plugin.name + " 没有返回搜索结果" +
+                               (hasHttpError ? "（HTTP " + std::to_string(parsed.error.httpStatus) + "）" : "");
+    } else if (parsed.error.kind == RuleErrorKind::CaptchaRequired) {
         parsed.error.message = plugin.name + " 需要人机验证";
+    } else if (hasHttpError) {
+        parsed.error.message += "（HTTP " + std::to_string(parsed.error.httpStatus) + "）";
     }
     return parsed;
 }
@@ -1361,11 +1460,12 @@ RuleChapterResult RuleEngine::queryChapters(const Plugin& plugin, const std::str
             : XPathRuleStrategy::parseChapters(raw, config);
     parsed.error.pluginName = plugin.name;
     if (parsed.error.httpStatus == 0) parsed.error.httpStatus = sendError.httpStatus;
-    if (!parsed.error.ok() && parsed.error.httpStatus >= 400) {
-        parsed.error.message += "（HTTP " + std::to_string(parsed.error.httpStatus) + "）";
-    }
+    const bool hasHttpError = !parsed.error.ok() && parsed.error.httpStatus >= 400;
     if (parsed.error.kind == RuleErrorKind::ChapterError) {
-        parsed.error.message = plugin.name + " 章节解析失败";
+        parsed.error.message = plugin.name + " 章节解析失败" +
+                               (hasHttpError ? "（HTTP " + std::to_string(parsed.error.httpStatus) + "）" : "");
+    } else if (hasHttpError) {
+        parsed.error.message += "（HTTP " + std::to_string(parsed.error.httpStatus) + "）";
     }
     return parsed;
 }
@@ -1396,6 +1496,40 @@ struct PluginRepository::Impl {
     std::string pathFor(const std::string& name) const {
         return paths::rulesDirectory() + "/" + fileNameFor(name);
     }
+
+    static std::string indexPath() { return paths::rulesDirectory() + "/index.json"; }
+
+    /// The consumer title's directory listing can fail (opendir EPERM in the
+    /// sandbox), so the set of rule files is also remembered in index.json.
+    /// The update merges with what is already on disk so a rule that failed to
+    /// load for one session is not dropped from the index.
+    static void updateIndex(const std::string& fileName, bool add) {
+        std::vector<std::string> names;
+        std::string content;
+        if (fsutil::readFile(indexPath(), content) && !content.empty()) {
+            try {
+                const json parsed = json::parse(content);
+                if (parsed.is_array()) {
+                    for (const auto& entry : parsed) {
+                        if (entry.is_string() && !entry.get<std::string>().empty()) {
+                            names.push_back(entry.get<std::string>());
+                        }
+                    }
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        auto it = std::find(names.begin(), names.end(), fileName);
+        if (add) {
+            if (it == names.end()) names.push_back(fileName);
+        } else if (it != names.end()) {
+            names.erase(it);
+        }
+        fsutil::ensureDirectory(paths::rulesDirectory());
+        json out = json::array();
+        for (const auto& name : names) out.push_back(name);
+        fsutil::writeFileAtomic(indexPath(), out.dump(1));
+    }
 };
 
 PluginRepository& PluginRepository::instance() {
@@ -1413,25 +1547,107 @@ void PluginRepository::load() {
     const std::string directory = paths::rulesDirectory();
     fsutil::ensureDirectory(directory);
 
+    // Collect the files to read from every source available:
+    //  1. the directory itself (works on a PC and on consoles that allow it);
+    //  2. rules/index.json, maintained on every import;
+    //  3. the cached KazumiRules catalogue, whose names map to rule file names
+    //     (this recovers rules written before index.json existed even when
+    //     the directory cannot be enumerated in the title sandbox).
+    std::vector<std::string> candidates;
+    auto addCandidate = [&candidates](const std::string& fileName) {
+        if (fileName.empty() || fileName == "index.json" || !endsWith(fileName, ".json")) return;
+        if (std::find(candidates.begin(), candidates.end(), fileName) == candidates.end()) {
+            candidates.push_back(fileName);
+        }
+    };
+
+    size_t listed = 0;
     for (const auto& fileName : fsutil::listDirectory(directory)) {
-        if (!endsWith(fileName, ".json")) continue;
+        ++listed;
+        addCandidate(fileName);
+    }
+    std::string indexContent;
+    if (fsutil::readFile(Impl::indexPath(), indexContent) && !indexContent.empty()) {
+        try {
+            const json entries = json::parse(indexContent);
+            if (entries.is_array()) {
+                for (const auto& entry : entries) {
+                    if (!entry.is_string()) continue;
+                    const std::string value = entry.get<std::string>();
+                    addCandidate(endsWith(value, ".json") ? value : Impl::fileNameFor(value));
+                }
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    std::string catalogContent;
+    if (fsutil::readFile(paths::cacheDirectory() + "/rules_catalog.json", catalogContent) &&
+        !catalogContent.empty()) {
+        try {
+            const json entries = json::parse(catalogContent);
+            if (entries.is_array()) {
+                for (const auto& entry : entries) {
+                    if (entry.is_object() && entry.contains("name") && entry["name"].is_string()) {
+                        addCandidate(Impl::fileNameFor(entry["name"].get<std::string>()));
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+        }
+    }
+
+    size_t readFailed = 0;
+    std::set<std::string> namesLoaded;
+    for (const auto& fileName : candidates) {
         std::string content;
-        if (!fsutil::readFile(directory + "/" + fileName, content)) continue;
+        if (!fsutil::readFile(directory + "/" + fileName, content)) {
+            ++readFailed;
+            continue;
+        }
         try {
             const json value = json::parse(content);
+            auto addPlugin = [&](const json& entry) {
+                Plugin plugin = Plugin::fromJson(entry);
+                const std::string key = toLower(trim(plugin.name));
+                if (key.empty() || namesLoaded.count(key) != 0) return;
+                namesLoaded.insert(key);
+                impl_->plugins.push_back(plugin);
+            };
             // A rule file may hold one rule or a list of them.
             if (value.is_array()) {
-                for (const auto& entry : value) {
-                    Plugin plugin = Plugin::fromJson(entry);
-                    if (!trim(plugin.name).empty()) impl_->plugins.push_back(plugin);
-                }
+                for (const auto& entry : value) addPlugin(entry);
             } else if (value.is_object()) {
-                Plugin plugin = Plugin::fromJson(value);
-                if (!trim(plugin.name).empty()) impl_->plugins.push_back(plugin);
+                addPlugin(value);
             }
         } catch (const std::exception& error) {
             Logger::instance().error("rules", fileName + " 不是有效的规则文件: " + error.what());
         }
+    }
+
+    // Rebuild the index from what was actually loaded plus whatever was there.
+    if (!impl_->plugins.empty()) {
+        std::vector<std::string> names;
+        std::string existing;
+        if (fsutil::readFile(Impl::indexPath(), existing) && !existing.empty()) {
+            try {
+                const json parsed = json::parse(existing);
+                if (parsed.is_array()) {
+                    for (const auto& entry : parsed) {
+                        if (entry.is_string()) names.push_back(entry.get<std::string>());
+                    }
+                }
+            } catch (const std::exception&) {
+            }
+        }
+        for (const auto& plugin : impl_->plugins) {
+            const std::string fileName = Impl::fileNameFor(plugin.name);
+            if (std::find(names.begin(), names.end(), fileName) == names.end()) {
+                names.push_back(fileName);
+            }
+        }
+        json out = json::array();
+        for (const auto& name : names) out.push_back(name);
+        fsutil::writeFileAtomic(Impl::indexPath(), out.dump(1));
     }
 
     // The enabled flags live beside the rules, so removing a rule cannot
@@ -1453,7 +1669,10 @@ void PluginRepository::load() {
     std::sort(impl_->plugins.begin(), impl_->plugins.end(),
               [](const Plugin& a, const Plugin& b) { return a.nameKey() < b.nameKey(); });
     impl_->loaded = true;
-    Logger::instance().info("rules", "loaded " + std::to_string(impl_->plugins.size()) + " rules");
+    Logger::instance().info("rules", "loaded " + std::to_string(impl_->plugins.size()) +
+                                         " rules (listed " + std::to_string(listed) +
+                                         ", candidates " + std::to_string(candidates.size()) +
+                                         ", unreadable " + std::to_string(readFailed) + ")");
 }
 
 bool PluginRepository::save(const Plugin& plugin) {
@@ -1463,6 +1682,7 @@ bool PluginRepository::save(const Plugin& plugin) {
         const std::string path = impl_->pathFor(plugin.name);
         fsutil::ensureDirectory(paths::rulesDirectory());
         if (!fsutil::writeFileAtomic(path, plugin.toJson().dump(2))) return false;
+        Impl::updateIndex(Impl::fileNameFor(plugin.name), true);
 
         bool replaced = false;
         for (auto& existing : impl_->plugins) {
@@ -1482,6 +1702,7 @@ bool PluginRepository::remove(const std::string& name) {
     const std::string key = toLower(name);
     const std::string path = impl_->pathFor(name);
     const bool removedFile = fsutil::remove(path);
+    Impl::updateIndex(Impl::fileNameFor(name), false);
     impl_->plugins.erase(std::remove_if(impl_->plugins.begin(), impl_->plugins.end(),
                                         [&key](const Plugin& plugin) {
                                             return plugin.nameKey() == key;

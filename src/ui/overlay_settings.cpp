@@ -866,6 +866,14 @@ private:
         }
 
         if (id_ == "player") {
+            auto* testRow = new SettingRow("播放测试", "播放内置 6 秒测试视频，验证解码与渲染", []() {});
+            testRow->setValue("开始 ›");
+            testRow->registerClickAction([this](brls::View*) {
+                openPlaybackTestOverlay(shell_);
+                return true;
+            });
+            list->addView(testRow);
+
             auto addToggle = [list](const std::string& label, const std::string& hint,
                                     const char* key, bool fallback) {
                 auto* row = new SettingRow(label, hint, []() {});
@@ -1169,7 +1177,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.9\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.10\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"

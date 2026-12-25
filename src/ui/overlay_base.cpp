@@ -344,16 +344,25 @@ public:
         }
         root->addView(bar);
 
+        // The keyboard scrolls as a whole: at the 150-200% UI scales its
+        // rows are taller than the screen.
+        auto* keyboardScroller = new brls::ScrollingFrame();
+        keyboardScroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+        keyboardScroller->setGrow(1.0f);
+        keyboardScroller->setWidthPercentage(100);
         auto* body = new brls::Box(brls::Axis::COLUMN);
-        body->setGrow(1.0f);
         body->setWidthPercentage(100);
         body->setAlignItems(brls::AlignItems::CENTER);
         body->setPadding(space::xs, layout::sidePadding, space::md, layout::sidePadding);
-        root->addView(body);
+        keyboardScroller->setContentView(body);
+        root->addView(keyboardScroller);
 
         // The text being edited.
+        const float logicalW = static_cast<float>(brls::Application::ORIGINAL_WINDOW_WIDTH);
+        const float fieldWidth =
+            std::max(320.0f, std::min(1100.0f, logicalW - 2.0f * layout::sidePadding));
         auto* field = new brls::Box(brls::Axis::ROW);
-        field->setWidth(1100.0f);
+        field->setWidth(fieldWidth);
         field->setHeight(64.0f);
         field->setPadding(space::xs, space::lg, space::xs, space::lg);
         field->setAlignItems(brls::AlignItems::CENTER);

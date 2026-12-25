@@ -14,6 +14,9 @@ namespace animes5 {
 void openSearchFilter(Shell* shell, const SearchFilter& initial,
                       const std::function<void(const SearchFilter&)>& onApply);
 
+/// Plays the bundled short test clip through the real player pipeline.
+void openPlaybackTestOverlay(Shell* shell);
+
 /// The player overlay for one episode.
 void openPlayerOverlay(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                        const std::string& episodeUrl, const std::string& episodeName,

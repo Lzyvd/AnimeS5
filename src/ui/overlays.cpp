@@ -260,13 +260,23 @@ public:
         if (shell != nullptr && !item.imageUrl.empty()) shell->setBackdropCover(item.imageUrl);
         auto* content = this->content();
 
+        // One outer scroller: at the larger UI scales (150-200%) the fixed
+        // ticket has to scroll as a whole instead of squeezing the source list
+        // into a few pixels.
+        auto* scroller = new brls::ScrollingFrame();
+        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
+        scroller->setGrow(1.0f);
+        scroller->setWidthPercentage(100);
+        auto* page = new brls::Box(brls::Axis::COLUMN);
+        page->setWidthPercentage(100);
+
         auto* top = new brls::Box(brls::Axis::ROW);
         top->setWidthPercentage(100);
         top->setMarginBottom(space::lg);
 
         auto* cover = new brls::Image();
-        cover->setWidth(240.0f);
-        cover->setHeight(340.0f);
+        cover->setWidth(200.0f);
+        cover->setHeight(284.0f);
         cover->setScalingType(brls::ImageScalingType::FILL);
         cover->setCornerRadius(shape::cornerLarge);
         cover->setBackgroundColor(nvgColor(currentScheme().surfaceContainerHigh));
@@ -356,12 +366,14 @@ public:
         info->addView(actions);
 
         top->addView(info);
-        content->addView(top);
+        page->addView(top);
 
         episodesBox = new brls::Box(brls::Axis::COLUMN);
-        episodesBox->setGrow(1.0f);
         episodesBox->setWidthPercentage(100);
-        content->addView(episodesBox);
+        page->addView(episodesBox);
+
+        scroller->setContentView(page);
+        content->addView(scroller);
 
         episodesBox->addView(makeLoading("正在搜索播放源…"));
         searchSources();
@@ -399,40 +411,59 @@ public:
         episodesBox->addView(makeLoading("正在搜索播放源…"));
 
         const BangumiItem item = item_;
+        const std::vector<Plugin> plugins = PluginRepository::instance().enabled();
+        const int generation = ++searchGeneration_;
+        if (plugins.empty()) {
+            sources.clear();
+            sourceFailures_.clear();
+            renderSources();
+            return;
+        }
+
+        // One task per rule, no outer coordinator: the pool's six workers all
+        // search at once and each result is collected under a shared lock.
+        struct Shared {
+            std::mutex mutex;
+            std::vector<std::pair<Plugin, std::vector<SearchItem>>> results;
+            std::vector<std::string> failures;
+            size_t done = 0;
+            size_t total = 0;
+        };
+        auto shared = std::make_shared<Shared>();
+        shared->total = plugins.size();
         auto aliveFlag = alive;
-        ThreadPool::instance()
-            .postThen<std::vector<std::pair<Plugin, std::vector<SearchItem>>>>([item]() {
-                // Every enabled rule searches in parallel; a rule that fails
-                // simply contributes nothing.
-                std::vector<Plugin> plugins = PluginRepository::instance().enabled();
-                std::vector<std::future<std::pair<Plugin, std::vector<SearchItem>>>> futures;
-                for (const auto& plugin : plugins) {
-                    futures.push_back(ThreadPool::instance().postWithResult<
-                                      std::pair<Plugin, std::vector<SearchItem>>>([plugin, item]() {
-                        RuleEngine engine;
-                        const RuleSearchResult result = engine.search(plugin, item.displayName());
-                        return std::make_pair(plugin, result.items);
-                    }));
+        for (const Plugin& plugin : plugins) {
+            ThreadPool::instance().post([this, aliveFlag, generation, plugin, item, shared]() {
+                RuleSearchResult result;
+                try {
+                    RuleEngine engine;
+                    result = engine.search(plugin, item.displayName());
+                } catch (const std::exception& error) {
+                    result.error.message = std::string("内部错误: ") + error.what();
+                } catch (...) {
+                    result.error.message = "内部未知错误";
                 }
-                std::vector<std::pair<Plugin, std::vector<SearchItem>>> results;
-                for (auto& future : futures) {
-                    try {
-                        auto pair = future.get();
-                        if (!pair.second.empty()) results.push_back(pair);
-                    } catch (const std::exception&) {
-                        // A rule that threw contributes nothing.
+                bool finished = false;
+                {
+                    std::lock_guard<std::mutex> lock(shared->mutex);
+                    if (!result.items.empty()) {
+                        shared->results.emplace_back(plugin, result.items);
+                    } else if (!result.error.message.empty()) {
+                        shared->failures.push_back(plugin.name + ": " + result.error.message);
                     }
+                    ++shared->done;
+                    finished = shared->done >= shared->total;
                 }
-                return results;
-            },
-            [this, aliveFlag](
-                      std::vector<std::pair<Plugin, std::vector<SearchItem>>> results) {
-                brls::sync([this, aliveFlag, results = std::move(results)]() {
-                    if (!aliveFlag->load()) return;
-                    sources = results;
-                    renderSources();
-                });
+                if (finished) {
+                    brls::sync([this, aliveFlag, generation, shared]() {
+                        if (!aliveFlag->load() || generation != searchGeneration_) return;
+                        sources = std::move(shared->results);
+                        sourceFailures_ = std::move(shared->failures);
+                        renderSources();
+                    });
+                }
             });
+        }
     }
 
     void renderSources() {
@@ -451,10 +482,6 @@ public:
         header->setSubtitle("共 " + std::to_string(sources.size()) + " 个源有结果");
         episodesBox->addView(header);
 
-        auto* scroller = new brls::ScrollingFrame();
-        scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
-        scroller->setGrow(1.0f);
-        scroller->setWidthPercentage(100);
         auto* list = new brls::Box(brls::Axis::COLUMN);
         list->setWidthPercentage(100);
 
@@ -511,8 +538,25 @@ public:
             list->addView(row);
         }
 
-        scroller->setContentView(list);
-        episodesBox->addView(scroller);
+        episodesBox->addView(list);
+
+        // Rules that matched nothing or failed, so a missing source can be
+        // told apart from a site that simply has no results.
+        if (!sourceFailures_.empty()) {
+            std::string text = "未返回结果的规则（" + std::to_string(sourceFailures_.size()) + "）：";
+            for (size_t i = 0; i < sourceFailures_.size() && i < 4; ++i) {
+                if (i > 0) text += "；";
+                text += sourceFailures_[i];
+            }
+            if (sourceFailures_.size() > 4) text += " …";
+            auto* note = new brls::Label();
+            note->setText(utf8Truncate(text, 160));
+            note->setFontSize(type::bodySmall);
+            note->setTextColor(nvgColor(currentScheme().onSurfaceVariant));
+            note->setMarginTop(space::sm);
+            note->setWidthPercentage(100);
+            episodesBox->addView(note);
+        }
     }
 
     void loadChapters(const Plugin& plugin, const std::string& source) {
@@ -522,8 +566,22 @@ public:
         const BangumiItem item = item_;
         auto aliveFlag = alive;
         ThreadPool::instance().postThen<RuleChapterResult>([plugin, source]() {
-                RuleEngine engine;
-                return engine.queryChapters(plugin, source);
+                try {
+                    RuleEngine engine;
+                    return engine.queryChapters(plugin, source);
+                } catch (const std::exception& error) {
+                    RuleChapterResult failed;
+                    failed.error.kind = RuleErrorKind::Network;
+                    failed.error.pluginName = plugin.name;
+                    failed.error.message = std::string("内部错误: ") + error.what();
+                    return failed;
+                } catch (...) {
+                    RuleChapterResult failed;
+                    failed.error.kind = RuleErrorKind::Network;
+                    failed.error.pluginName = plugin.name;
+                    failed.error.message = "内部未知错误";
+                    return failed;
+                }
             },
             [this, aliveFlag, plugin, item](RuleChapterResult result) {
                 brls::sync([this, aliveFlag, plugin, item, result = std::move(result)]() {
@@ -574,11 +632,6 @@ public:
             if (index < 0 || index >= static_cast<int>(roads->size())) return;
             const Road& road = (*roads)[static_cast<size_t>(index)];
 
-            auto* scroller = new brls::ScrollingFrame();
-            scroller->setScrollingBehavior(brls::ScrollingBehavior::CENTERED);
-            scroller->setGrow(1.0f);
-            scroller->setWidthPercentage(100);
-
             // A malformed rule can publish fewer names than URLs; give the
             // unnamed episodes a numbered label instead of reading past the end.
             std::vector<std::string> allNames = road.identifier;
@@ -587,12 +640,17 @@ public:
                 allNames[k] = "第" + std::to_string(k + 1) + "集";
             }
 
-            // The episodes wrap into rows of six.
+            // Episodes wrap into rows; the buttons are 150 logical pixels
+            // wide, so the count per row follows the current UI scale.
+            const float logicalW = static_cast<float>(brls::Application::ORIGINAL_WINDOW_WIDTH);
+            int perRow = static_cast<int>((logicalW - 2.0f * layout::sidePadding - 60.0f) / 158.0f);
+            if (perRow < 2) perRow = 2;
+            if (perRow > 6) perRow = 6;
             auto* column = new brls::Box(brls::Axis::COLUMN);
             column->setWidthPercentage(100);
             brls::Box* row = nullptr;
             for (size_t i = 0; i < road.data.size(); ++i) {
-                if (i % 6 == 0) {
+                if (i % static_cast<size_t>(perRow) == 0) {
                     row = new brls::Box(brls::Axis::ROW);
                     row->setWidthPercentage(100);
                     column->addView(row);
@@ -618,8 +676,7 @@ public:
                 row->addView(button);
             }
 
-            scroller->setContentView(column);
-            episodeArea->addView(scroller);
+            episodeArea->addView(column);
         };
 
         roadRow->setSelectCallback([roadRow, renderRoad](int index, bool) {
@@ -636,6 +693,8 @@ private:
     BangumiItem item_;
     brls::Box* episodesBox = nullptr;
     std::vector<std::pair<Plugin, std::vector<SearchItem>>> sources;
+    std::vector<std::string> sourceFailures_;
+    int searchGeneration_ = 0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 };
 
