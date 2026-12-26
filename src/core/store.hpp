@@ -61,6 +61,7 @@ constexpr const char* kPlayerVolume = "player_volume";
 constexpr const char* kPlayerAutoSkip = "player_auto_skip";
 constexpr const char* kPlayerLowMemory = "player_low_memory";
 constexpr const char* kPlayerDefaultQuality = "player_default_quality";
+constexpr const char* kPlayerLoadingStyle = "player_loading_style";  // "log" | "animation"
 
 constexpr const char* kUiScale = "ui_scale";                  // "standard" | "large" | "xlarge"
 constexpr const char* kDefaultUiScale = "xlarge";

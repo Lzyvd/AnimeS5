@@ -35,16 +35,81 @@ void ensureXmlRuntime() {
     std::call_once(once, []() { xmlInitParser(); });
 }
 
+/// True when `text` is well-formed UTF-8 (no overlongs, no lone surrogates).
+bool isValidUtf8(const std::string& text) {
+    size_t i = 0;
+    const size_t n = text.size();
+    auto continuation = [&text, n](size_t at) {
+        return at < n && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
+    };
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) {
+            ++i;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            if (!continuation(i + 1)) return false;
+            i += 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            if (i + 2 >= n || !continuation(i + 1) || !continuation(i + 2)) return false;
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            if (c == 0xE0 && c1 < 0xA0) return false;
+            if (c == 0xED && c1 >= 0xA0) return false;
+            i += 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            if (i + 3 >= n || !continuation(i + 1) || !continuation(i + 2) ||
+                !continuation(i + 3)) {
+                return false;
+            }
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            if (c == 0xF0 && c1 < 0x90) return false;
+            if (c == 0xF4 && c1 >= 0x90) return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The HTML is parsed as UTF-8 unconditionally. On some libxml2 builds (the
+/// console's 2.13 with ICU) the HTML meta charset is not applied to a memory
+/// buffer, and the parser falls back to ISO-8859-1: UTF-8 Chinese text comes
+/// back double-encoded ("ç¬¬02é..."). The HTTP layer already transcoded the
+/// page; normalise anything a caller handed us directly and make the encoding
+/// explicit so every platform parses the same bytes identically.
+std::string ensureUtf8Html(const std::string& html) {
+    size_t start = 0;
+    if (html.size() >= 3 && static_cast<unsigned char>(html[0]) == 0xEF &&
+        static_cast<unsigned char>(html[1]) == 0xBB &&
+        static_cast<unsigned char>(html[2]) == 0xBF) {
+        start = 3;
+    }
+    std::string text = html.substr(start);
+    if (isValidUtf8(text)) return text;
+
+    // GBK/GB2312 pages are the common non-UTF-8 case; try the declared
+    // charset first and then GB18030 as a forgiving fallback.
+    const std::string declared = detectCharset("", text);
+    std::string converted = toUtf8(text, declared);
+    if (isValidUtf8(converted)) return converted;
+    converted = toUtf8(text, "gb18030");
+    if (isValidUtf8(converted)) return converted;
+    return text;
+}
+
 class HtmlDocument {
 public:
-    explicit HtmlDocument(const std::string& html) {
+    explicit HtmlDocument(const std::string& input) {
         ensureXmlRuntime();
+        const std::string html = ensureUtf8Html(input);
         // HTML_PARSE_NOERROR/NOWARNING keep malformed pages from spamming the
         // log; RECOVER is what lets a half-broken page still yield results.
         const int options = HTML_PARSE_RECOVER | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING |
                             HTML_PARSE_NONET | HTML_PARSE_NOBLANKS;
         document_ = htmlReadMemory(html.data(), static_cast<int>(html.size()), "rule.html",
-                                   nullptr, options);
+                                   "UTF-8", options);
         if (document_ == nullptr) return;
         context_ = xmlXPathNewContext(document_);
         if (context_ == nullptr) {

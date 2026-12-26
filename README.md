@@ -15,7 +15,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
    - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
-   - 也可以先解压 `AnimeS5-PS5-v1.0.10.zip` 再上传，或用 FTP 传到同一路径
+   - 也可以先解压 `AnimeS5-PS5-v1.0.11.zip` 再上传，或用 FTP 传到同一路径
 2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
 3. 打开即可。首次进入会自动加载默认规则
 
@@ -102,6 +102,14 @@ cmake --build build-desktop -j
 - **超分辨率**：Anime4K，效率档 / 质量档，片段或计算着色器
 - 播放进度自动记录，「我的 → 观看历史」可续播
 - **播放测试**：「我的 → 播放设置 → 播放测试」播放内置 6 秒测试视频（`resources/media/playtest.mp4`）
+- **播放加载显示**（我的 → 播放设置 → 加载显示）：
+  - **加载过程（调试，默认）**：在视频区域逐行显示解析请求、HTTP 状态与最终播放地址
+  - **加载动画**：显示加载动画与当前阶段文字
+- **原生播放地址解析**：内置 `media_resolver` 解析 MacCMS `player_aaaa`、hhplayer、vxdev、
+  dm.sbdl、xzh 票据及常见 iframe/直链，不再把 HTML 播放页直接交给 mpv
+- **加载方式**：详情页打开后立即列出全部播放源，逐条显示「检测中… → 可用/不可用」，
+  可用的源才可点击；播放页选集为全屏滚动列表
+- **高缩放适配**：150% / 175% / 200% 下页面、设置与浮层均可完整滚动，通知定位正确
 
 ## 规则持久化
 
@@ -182,10 +190,12 @@ g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
   镜像接口（`api.kazumi.fyi`）与规则仓库已实测可用。主机上若直连可用，默认走直连。
 - 镜像的搜索接口需要签名凭据，本项目未内置；官方搜索不可达时改用本地目录
   （镜像热门目录 + 内置 797 条离线目录）做关键词与筛选匹配，覆盖面有限。
-- PS5 标题沙箱内系统输入法会崩溃，故所有输入使用自绘屏幕键盘；中文输入通过
-  「快捷词」完成，暂不支持拼音输入任意汉字。
+- 文本输入优先使用系统输入法（支持中文）；若系统输入不可用，自动回退到应用内屏幕键盘
+  （方向键移动、A 确定、B 取消、X 清空、Y 删除，含快捷中文词）。
 - 视频源站点会变动，规则失效时需在规则管理中更新。
-- 播放地址解析依赖规则与站点结构，未在真机上逐源验证。
+- 播放地址解析已覆盖常见 MacCMS / 播放器解析接口（7sefun、cyfz、DM84、mifun、dalvdm、xzh、
+  lzizy、giriGiriLove 等），站点结构变化时以「加载过程（调试）」显示的日志为准。
+- 部分站点（AGE 502、Fantuan 403、带验证码的源）属站点侧限制，规则仍可能无法返回结果。
 
 ## 目录结构
 
@@ -193,7 +203,7 @@ g++ -std=c++17 -O1 -I. -Ithird_party $(pkg-config --cflags libxml-2.0 libcurl) \
 src/core/     HTTP、存储、日志、工具、图片缓存、追番/历史/下载
 src/api/      Bangumi、弹弹、规则仓库、trace.moe
 src/rule/     规则模型与引擎（XPath + API）
-src/player/   mpv 封装、弹幕、超分
+src/player/   mpv 封装、播放地址解析、弹幕、超分
 src/ui/       MD3 主题、Shell、五个页面与各浮层
 scripts/ps5/  构建链与 sce_sys 资产
 tests/        规则引擎自检

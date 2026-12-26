@@ -1315,6 +1315,9 @@ void Application::setWindowSize(int width, int height)
     Application::contentWidth  = (float)ORIGINAL_WINDOW_WIDTH;
     Application::contentHeight = std::ceil((float)height / Application::windowScale);
 
+    if (Application::notificationManager)
+        Application::notificationManager->updatePosition();
+
     for (Activity* activity : Application::activitiesStack)
         activity->onWindowSizeChanged();
 

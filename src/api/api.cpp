@@ -1262,14 +1262,31 @@ BangumiSearchPage BangumiApi::search(const SearchFilter& filter, int limit, int 
 
 bool BangumiApi::subject(int id, BangumiItem& out, FetchReport* report) {
     if (id <= 0) return false;
-    const std::string path = "/v0/subjects/" + std::to_string(id);
-    const HttpResponse response =
-        bangumiGet(std::string(kBangumiApi) + path, path, bangumiHeaders(), report);
+    // The official API serves the full subject at /v0/subjects/{id}; the
+    // Kazumi mirror exposes the same payload under /p1/subjects/{id}. Using
+    // /v0 there answers 404, which used to send every detail page to the
+    // offline snapshot (and that snapshot carries no synopsis).
+    const std::string officialPath = "/v0/subjects/" + std::to_string(id);
+    const std::string mirrorPath = "/p1/subjects/" + std::to_string(id);
+    // Detail pages are opened on demand, so try both hosts even if a search
+    // endpoint put one of them into the short cooldown: a 401 on /search does
+    // not mean /p1/subjects is broken.
+    const HttpResponse response = bangumiGet(std::string(kBangumiApi) + officialPath, mirrorPath,
+                                             bangumiHeaders(), report, true);
     if (response.ok()) {
         const json document = parseOrNull(response.text);
         if (document.is_object()) {
-            out = BangumiItem::fromJson(document);
-            if (out.id != 0) return true;
+            BangumiItem fetched = BangumiItem::fromJson(document);
+            if (fetched.id != 0) {
+                // The mirror's compact subject omits `eps`; keep the episode
+                // count the list already knew about when that happens.
+                if (fetched.episodeCount <= 0) fetched.episodeCount = out.episodeCount;
+                out = std::move(fetched);
+                if (report != nullptr) report->source = hostOf(response.finalUrl.empty()
+                                                                   ? std::string(kBangumiMirror)
+                                                                   : response.finalUrl);
+                return true;
+            }
         }
     }
     // Offline lookup from the bundled snapshot.

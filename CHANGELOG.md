@@ -1,3 +1,43 @@
+# AnimeS5 v1.0.11
+
+修复高缩放界面遮挡与通知截断、播放页选集仅 3 项、播放测试崩溃、简介不显示、规则乱码、
+返回后无焦点、全部视频无法播放、播放源检测阻塞、加载黑屏，以及加载阶段偶发崩溃。
+
+## 界面与缩放
+
+- `Shell` 内容区/页面改为 `grow+shrink+minHeight 0`，150%/175%/200% 下页面与浮层不再越过底部
+  按键提示栏，列表可滚动到最后一项
+- `NotificationManager` 在窗口/逻辑分辨率变化时重新计算右上角偏移
+- 播放源行、规则目录行左侧文本列可收缩，右侧状态文字不再被截断
+- 详情页简介去掉 `[简介原文]` 后的外文原文
+
+## 播放
+
+- 新增 `src/player/media_resolver.{hpp,cpp}`：原生解析视频播放页
+  - MacCMS `player_aaaa`（encrypt 0/1/2、`.m3u8&` 问号修复、内联 iframe 模板、静态播放器脚本、
+    `playerconfig.js` 在线解析）
+  - hhplayer `/api/parse`、`vxdev.php`（AES-128-CBC）、`dm.sbdl.cc` `api.php`（AES-128-CBC）、
+    `data.m3u8.in` `api.php`、xzh 签名票据接口
+  - `<video>/<source>/og:video`、iframe、页面直链、URL 参数直链
+  - 默认不发送 Referer，统一浏览器 UA
+- 播放浮层改为先入树并显示加载层，再延迟初始化 mpv；`VideoView` 只在 `hasNewFrame()` 时渲染，
+  render context 启用 `advanced_control`，修正 FBO 方向
+- 播放加载界面：加载动画 / 加载过程二选一，新增设置项「加载显示」（默认加载过程）
+- 选集改用全屏 PickerActivity，剧集再多也可滚动；切换剧集重置代次与弹幕
+- 剧集加载、弹幕匹配、视频解析均检查 alive 与 generation，关闭后不再更新已释放对象
+
+## 数据与规则
+
+- `BangumiApi::subject` 镜像路径改为 `/p1/subjects/{id}` 并强制尝试，详情页异步拉取完整简介
+- `HtmlDocument` 预规范化 UTF-8 并显式 `htmlReadMemory(..., "UTF-8", ...)`，修复 PS5 libxml2
+  将 UTF-8 页面按 Latin-1 解析导致的乱码
+- 详情页播放源列表改为先显示全部源与「检测中…」，各规则独立完成后逐条更新状态
+- `Shell::popOverlay` 记录并在关闭时恢复原焦点，任何情况下都回退到有效控件
+
+## 版本
+
+- PS5 `01.011.000` / `01.11`，关于页 1.0.11
+
 # AnimeS5 v1.0.10
 
 修复联网后的多处崩溃（根因是主机静态 zstd 解压），修复规则重启后消失，调整界面缩放档位并新增播放测试。

@@ -874,6 +874,33 @@ private:
             });
             list->addView(testRow);
 
+            // What fills the video area while the stream is resolved/loaded:
+            // a progress animation or the request log (useful for debugging
+            // which parser/site failed).
+            {
+                auto loadingText = [](const std::string& value) {
+                    return value == "animation" ? std::string("加载动画")
+                                                : std::string("加载过程（调试）");
+                };
+                auto* loadingRow = new SettingRow("加载显示", "加载时显示动画或请求解析过程", []() {});
+                loadingRow->setValue(loadingText(Settings::instance().getString(
+                    settings::kPlayerLoadingStyle, "log")));
+                loadingRow->registerClickAction([loadingRow, loadingText](brls::View*) {
+                    const std::string current = Settings::instance().getString(
+                        settings::kPlayerLoadingStyle, "log");
+                    pickValue("播放加载显示", {"加载过程（调试）", "加载动画"},
+                              {"log", "animation"}, current,
+                              [loadingRow, loadingText](const std::string& value) {
+                                  Settings::instance().setString(settings::kPlayerLoadingStyle,
+                                                                 value);
+                                  Settings::instance().save();
+                                  loadingRow->setValue(loadingText(value));
+                              });
+                    return true;
+                });
+                list->addView(loadingRow);
+            }
+
             auto addToggle = [list](const std::string& label, const std::string& hint,
                                     const char* key, bool fallback) {
                 auto* row = new SettingRow(label, hint, []() {});
@@ -1177,7 +1204,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.10\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.11\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"

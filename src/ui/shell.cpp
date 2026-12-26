@@ -53,6 +53,20 @@ void collectFocusable(brls::View* view, std::vector<brls::View*>& out) {
     }
 }
 
+/// True when `target` is still a node in `root`'s tree. Compares pointers only,
+/// so it is safe to call with a pointer that may have been freed with a rebuilt
+/// list (the pointer is never dereferenced).
+bool subtreeContains(brls::View* root, brls::View* target) {
+    if (root == nullptr || target == nullptr) return false;
+    if (root == target) return true;
+    if (auto* box = dynamic_cast<brls::Box*>(root)) {
+        for (auto* child : box->getChildren()) {
+            if (subtreeContains(child, target)) return true;
+        }
+    }
+    return false;
+}
+
 /// The shell's background: the theme background colour, and when the
 /// background setting asks for it, the current anime's picture across the
 /// upper screen fading into the background colour towards the bottom.
@@ -777,7 +791,13 @@ void ChipRow::setSelected(int index, bool selected) {
 
 ShellPage::ShellPage() : brls::Box(brls::Axis::COLUMN) {
     this->setWidthPercentage(100);
-    this->setHeightPercentage(100);
+    // Grow into the space the shell leaves between the menu bar and the hint
+    // bar. A percentage height on a flex-grown parent is not resolved by Yoga
+    // and lets the page run under the hint bar at the larger UI scales, which
+    // also makes the page's ScrollingFrame believe everything already fits.
+    this->setGrow(1.0f);
+    this->setShrink(1.0f);
+    this->setMinHeight(0.0f);
     this->setPadding(space::lg, layout::sidePadding, space::md, layout::sidePadding);
 }
 
@@ -799,6 +819,8 @@ Shell::Shell() : brls::Box(brls::Axis::COLUMN) {
     // Middle: the content area grows to fill what is left.
     contentArea = new brls::Box(brls::Axis::COLUMN);
     contentArea->setGrow(1.0f);
+    contentArea->setShrink(1.0f);
+    contentArea->setMinHeight(0.0f);
     contentArea->setWidthPercentage(100);
     this->addView(contentArea);
 
@@ -934,6 +956,7 @@ void Shell::pushOverlay(brls::View* view) {
 
     Logger::instance().info("overlay", "push depth=" + std::to_string(overlays.size() + 1));
     markStage("animes5: overlay-push");
+    focusBeforeOverlay.push_back(brls::Application::getCurrentFocus());
     this->addView(view);
     overlays.push_back(view);
     // The overlay takes the input; otherwise buttons would still reach the
@@ -946,13 +969,10 @@ void Shell::popOverlay() {
     brls::View* top = overlays.back();
     overlays.pop_back();
 
-    bool focusInside = false;
-    for (brls::View* view = brls::Application::getCurrentFocus(); view != nullptr;
-         view = view->getParent()) {
-        if (view == top) {
-            focusInside = true;
-            break;
-        }
+    brls::View* previousFocus = nullptr;
+    if (!focusBeforeOverlay.empty()) {
+        previousFocus = focusBeforeOverlay.back();
+        focusBeforeOverlay.pop_back();
     }
 
     if (!disabledUnderlying.empty()) {
@@ -964,7 +984,29 @@ void Shell::popOverlay() {
     // removeView queues the deletion for the end of the frame: the view may
     // still be the one running the action that asked for the close.
     this->removeView(top);
-    if (focusInside || brls::Application::getCurrentFocus() == nullptr) focusDefault();
+
+    // Put the focus back where it was before the overlay opened, provided that
+    // view is still part of the layer underneath. This keeps the episode the
+    // user was watching in view when the player closes. Anything else falls
+    // back to the layer's default control; never leave the focus nowhere.
+    bool restored = false;
+    if (previousFocus != nullptr) {
+        brls::View* layer = overlays.empty()
+                                ? nullptr
+                                : overlays.back();
+        const bool inTree =
+            layer != nullptr
+                ? subtreeContains(layer, previousFocus)
+                : (subtreeContains(menuBar, previousFocus) ||
+                   subtreeContains(contentArea, previousFocus) ||
+                   subtreeContains(hintBar, previousFocus));
+        if (inTree && previousFocus->isFocusable() &&
+            previousFocus->getVisibility() == brls::Visibility::VISIBLE) {
+            brls::Application::giveFocus(previousFocus);
+            restored = brls::Application::getCurrentFocus() != nullptr;
+        }
+    }
+    if (!restored) focusDefault();
     markStage("animes5: loop");
 }
 
@@ -977,6 +1019,7 @@ void Shell::reloadTheme(const std::string& reopenSettings) {
         // The old page/menu trees are being discarded: their focus state is
         // irrelevant now and must not be touched after they are freed.
         disabledUnderlying.clear();
+        focusBeforeOverlay.clear();
 
         for (auto* page : pages) contentArea->removeView(page);
         pages.clear();
@@ -998,6 +1041,8 @@ void Shell::reloadTheme(const std::string& reopenSettings) {
 
         contentArea = new brls::Box(brls::Axis::COLUMN);
         contentArea->setGrow(1.0f);
+        contentArea->setShrink(1.0f);
+        contentArea->setMinHeight(0.0f);
         contentArea->setWidthPercentage(100);
         this->addView(contentArea);
 
@@ -1045,6 +1090,9 @@ void Shell::focusDefault() {
         } else {
             brls::Application::giveFocus(overlays.back());
         }
+        if (brls::Application::getCurrentFocus() == nullptr) {
+            brls::Application::giveFocus(overlays.back());
+        }
         return;
     }
 
@@ -1052,16 +1100,17 @@ void Shell::focusDefault() {
     if (index >= 0 && index < static_cast<int>(pages.size())) {
         if (auto* target = firstFocusable(pages[static_cast<size_t>(index)])) {
             brls::Application::giveFocus(target);
-            return;
+            if (brls::Application::getCurrentFocus() != nullptr) return;
         }
     }
 
     if (menuBar != nullptr) {
         if (auto* tab = menuBar->selectedTab()) {
             brls::Application::giveFocus(tab);
-            return;
+            if (brls::Application::getCurrentFocus() != nullptr) return;
         }
         if (auto* target = firstFocusable(menuBar)) brls::Application::giveFocus(target);
+        if (brls::Application::getCurrentFocus() == nullptr) brls::Application::giveFocus(menuBar);
     }
 }
 

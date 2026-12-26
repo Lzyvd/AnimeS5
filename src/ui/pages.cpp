@@ -1081,6 +1081,9 @@ public:
             row->setFocusable(true);
 
             auto* left = new brls::Box(brls::Axis::COLUMN);
+            left->setGrow(1.0f);
+            left->setShrink(1.0f);
+            left->setMarginRight(space::sm);
             auto* title = new brls::Label();
             title->setText(entry.title);
             title->setFontSize(type::titleMedium);

@@ -61,6 +61,8 @@ Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
 
     body = new brls::Box(brls::Axis::COLUMN);
     body->setGrow(1.0f);
+    body->setShrink(1.0f);
+    body->setMinHeight(0.0f);
     body->setWidthPercentage(100);
     body->setPadding(space::lg, layout::sidePadding, space::md, layout::sidePadding);
     this->addView(body);

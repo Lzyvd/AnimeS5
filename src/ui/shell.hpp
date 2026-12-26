@@ -252,6 +252,9 @@ private:
     /// One entry per open overlay: the focusables of the layer beneath it,
     /// which were switched off while that overlay was on top.
     std::vector<std::vector<brls::View*>> disabledUnderlying;
+    /// The focus that was active when each overlay was pushed, restored when
+    /// it closes if the view is still part of the layer underneath.
+    std::vector<brls::View*> focusBeforeOverlay;
     Page current = Page::Recommend;
 
     void buildPages();

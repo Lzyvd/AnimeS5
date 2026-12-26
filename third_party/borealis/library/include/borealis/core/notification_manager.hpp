@@ -46,6 +46,13 @@ class NotificationManager : public Box
     ~NotificationManager() override;
 
     void notify(const std::string& text);
+
+    /// Re-aligns the layer against the current logical window width. The UI
+    /// scale setting can change that width at runtime.
+    void updatePosition();
+
+  private:
+    float width_ = 0.0f;
 };
 
 }; // namespace brls

@@ -1,6 +1,7 @@
 // AnimeS5 - libmpv wrapper implementation.
 #include "mpv_player.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -127,11 +128,22 @@ struct MpvPlayer::Impl {
             state = next;
             callback = stateCallback;
         }
-        if (callback) callback(next);
+        if (callback) {
+            // A throwing UI bridge must never escape the event thread:
+            // an exception there would call std::terminate / SIGABRT.
+            try {
+                callback(next);
+            } catch (const std::exception& error) {
+                Logger::instance().error("player", std::string("state callback failed: ") + error.what());
+            } catch (...) {
+                Logger::instance().error("player", "state callback failed");
+            }
+        }
     }
 
     void eventLoop() {
         while (running.load()) {
+          try {
             mpv_event* event = mpv_wait_event(handle, 0.1);
             if (event == nullptr) continue;
 
@@ -171,7 +183,15 @@ struct MpvPlayer::Impl {
                             callback = errorCallback;
                         }
                         Logger::instance().error("player", "playback failed: " + message);
-                        if (callback) callback(message);
+                        if (callback) {
+                            try {
+                                callback(message);
+                            } catch (const std::exception& error) {
+                                Logger::instance().error(
+                                    "player", std::string("error callback failed: ") + error.what());
+                            } catch (...) {
+                            }
+                        }
                     }
                     refreshState();
                     break;
@@ -187,6 +207,11 @@ struct MpvPlayer::Impl {
                 default:
                     break;
             }
+          } catch (const std::exception& error) {
+              Logger::instance().error("player", std::string("event loop error: ") + error.what());
+          } catch (...) {
+              Logger::instance().error("player", "event loop error");
+          }
         }
     }
 };
@@ -305,9 +330,13 @@ bool MpvPlayer::createRenderContext(void* (*getProcAddress)(void*, const char*),
     glParams.get_proc_address_ctx = &impl_->glResolver;
 
     const char* apiType = MPV_RENDER_API_TYPE_OPENGL;
+    // Advanced control matches wiliwili's proven PS5 setup and makes the
+    // render context safe to drive from the application's event loop.
+    int advancedControl = 1;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(apiType)},
         {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glParams},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advancedControl},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
 
@@ -330,7 +359,10 @@ void MpvPlayer::render(int width, int height) { renderToFbo(0, width, height); }
 void MpvPlayer::renderToFbo(unsigned int fboId, int width, int height) {
     if (impl_->render == nullptr) return;
 
-    int flip = 1;
+    // flip_y=1 is for drawing into the OpenGL default framebuffer. This path
+    // renders into an offscreen texture that nanovg samples afterwards; with
+    // flip_y=1 the picture came out upside down.
+    int flip = 0;
     mpv_opengl_fbo fbo{};
     fbo.fbo = static_cast<int>(fboId);
     fbo.w = width;
@@ -353,14 +385,18 @@ void MpvPlayer::open(const std::string& url, const std::map<std::string, std::st
     if (impl_->handle == nullptr) return;
 
     // mpv takes extra HTTP headers as a comma-separated "Key: value" list.
-    if (!headers.empty()) {
-        std::string joined;
-        for (const auto& entry : headers) {
-            if (!joined.empty()) joined += ",";
-            joined += entry.first + ": " + entry.second;
-        }
-        impl_->setString("http-header-fields", joined);
+    std::string joined;
+    for (const auto& entry : headers) {
+        std::string key = entry.first;
+        for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        // UA and Referer have dedicated mpv properties. Putting a browser UA
+        // into the comma-separated header list would split on "(KHTML, like
+        // Gecko)".
+        if (key == "user-agent" || key == "referer" || key == "referrer") continue;
+        if (!joined.empty()) joined += ",";
+        joined += entry.first + ": " + entry.second;
     }
+    impl_->setString("http-header-fields", joined);
     impl_->setString("referrer", headers.count("referer") ? headers.at("referer") : "");
     if (headers.count("user-agent")) impl_->setString("user-agent", headers.at("user-agent"));
 

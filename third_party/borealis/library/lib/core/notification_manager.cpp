@@ -26,14 +26,24 @@ namespace brls
 
 NotificationManager::NotificationManager()
 {
-    float width = Application::getStyle().getMetric("brls/notification/width");
-    this->setWidth(width);
-    this->setTranslationX(Application::ORIGINAL_WINDOW_WIDTH - width);
+    width_ = Application::getStyle().getMetric("brls/notification/width");
+    this->setWidth(width_);
     this->setAxis(Axis::COLUMN);
+    this->updatePosition();
+}
+
+void NotificationManager::updatePosition()
+{
+    // Positions are in logical pixels. The original window width changes
+    // whenever the user switches the UI scale, so do not cache the offset
+    // computed at start-up: a stale offset leaves notifications half off the
+    // right edge at the larger scales.
+    this->setTranslationX(Application::ORIGINAL_WINDOW_WIDTH - width_);
 }
 
 void NotificationManager::notify(const std::string& text)
 {
+    this->updatePosition();
     // Create the notification
     brls::Logger::debug("Showing notification \"{}\"", text);
 
