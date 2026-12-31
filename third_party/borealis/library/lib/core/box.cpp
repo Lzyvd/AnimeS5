@@ -118,10 +118,58 @@ void Box::getCullingBounds(float* top, float* right, float* bottom, float* left)
     *bottom = *top + this->getHeight();
 }
 
+bool Box::getClipBounds(float* x, float* y, float* width, float* height)
+{
+    (void)x;
+    (void)y;
+    (void)width;
+    (void)height;
+    return false;
+}
+
 void Box::draw(NVGcontext* vg, float x, float y, float width, float height, Style style, FrameContext* ctx)
 {
+    // Intersect the clip rectangles of the clipping ancestors once per box
+    // instead of walking the ancestor chain for every child.
+    float clipLeft = 0.0f, clipTop = 0.0f, clipRight = 0.0f, clipBottom = 0.0f;
+    bool hasClip = false;
+    for (Box* bounds = this; bounds != nullptr; bounds = bounds->getParent())
+    {
+        float cx = 0.0f, cy = 0.0f, cw = 0.0f, ch = 0.0f;
+        if (!bounds->getClipBounds(&cx, &cy, &cw, &ch)) continue;
+        if (!hasClip)
+        {
+            clipLeft   = cx;
+            clipTop    = cy;
+            clipRight  = cx + cw;
+            clipBottom = cy + ch;
+            hasClip     = true;
+        }
+        else
+        {
+            if (cx > clipLeft) clipLeft = cx;
+            if (cy > clipTop) clipTop = cy;
+            if (cx + cw < clipRight) clipRight = cx + cw;
+            if (cy + ch < clipBottom) clipBottom = cy + ch;
+        }
+    }
+
     for (View* child : this->children)
     {
+        // Cull whole subtrees that lie outside a clipping ancestor (a
+        // ScrollingFrame). Off-screen cards are common on a console grid and
+        // still cost tessellation and draw submission if only their leaves
+        // are skipped.
+        if (hasClip && child->getVisibility() == Visibility::VISIBLE)
+        {
+            const Rect childFrame = child->getFrame();
+            if (childFrame.getMaxX() < clipLeft || childFrame.getMinX() > clipRight ||
+                childFrame.getMaxY() < clipTop || childFrame.getMinY() > clipBottom)
+            {
+                continue;
+            }
+        }
+
         // Ensure that the child is in bounds of all parents before drawing it
         // Only do that check for leaf views, as nested boxes will do that check themselves
         if (!dynamic_cast<Box*>(child) && child->isCulled())

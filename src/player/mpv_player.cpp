@@ -100,6 +100,8 @@ struct MpvPlayer::Impl {
         next.buffering = getFlag("paused-for-cache");
         next.time = getDouble("time-pos");
         next.duration = getDouble("duration");
+        next.cacheSpeed = getDouble("cache-speed");
+        if (next.cacheSpeed < 0.0) next.cacheSpeed = 0.0;
         next.speed = getDouble("speed");
         next.volume = getInt("volume");
         next.width = static_cast<int>(getInt("width"));
@@ -141,6 +143,8 @@ struct MpvPlayer::Impl {
         }
     }
 
+    long long lastTimeRefreshMs = 0;
+
     void eventLoop() {
         while (running.load()) {
           try {
@@ -164,9 +168,19 @@ struct MpvPlayer::Impl {
                     auto* property = static_cast<mpv_event_property*>(event->data);
                     if (property != nullptr && property->name != nullptr) {
                         const std::string name = property->name;
-                        if (name == "time-pos" || name == "duration" || name == "pause" ||
-                            name == "speed" || name == "volume" || name == "paused-for-cache" ||
-                            name == "width" || name == "height" || name == "eof-reached") {
+                        if (name == "time-pos" || name == "cache-speed") {
+                            // time-pos changes continuously; refreshing the
+                            // whole state at 10 Hz is plenty for the clock and
+                            // keeps the event thread off the main thread.
+                            const long long now = nowMs();
+                            if (now - lastTimeRefreshMs >= 90) {
+                                lastTimeRefreshMs = now;
+                                refreshState();
+                            }
+                        } else if (name == "duration" || name == "pause" || name == "speed" ||
+                                   name == "volume" || name == "paused-for-cache" ||
+                                   name == "width" || name == "height" || name == "eof-reached" ||
+                                   name == "video-format" || name == "audio-format") {
                             refreshState();
                         }
                     }
@@ -262,7 +276,12 @@ bool MpvPlayer::initialize() {
     }
     mpv_set_option_string(handle, "ao", "sdl");
     mpv_set_option_string(handle, "audio-channels", "stereo");
-    mpv_set_option_string(handle, "video-timing-offset", "0");
+    // Anime is authored at 23.976 fps; on a 60 Hz output a plain clock ticks
+    // 2-3-2-3 frames and looks uneven. Resampling the audio to the display
+    // clock (with frame interpolation) gives every frame an even cadence.
+    mpv_set_option_string(handle, "video-sync", "display-resample");
+    mpv_set_option_string(handle, "interpolation", "yes");
+    mpv_set_option_string(handle, "tscale", "oversample");
     mpv_set_option_string(handle, "hr-seek", "yes");
     mpv_set_option_string(handle, "reset-on-next-file", "speed,pause");
     mpv_set_option_string(handle, "vd-lavc-threads", "4");
@@ -306,7 +325,7 @@ bool MpvPlayer::initialize() {
     // Observe the properties the UI shows.
     const char* observed[] = {"time-pos", "duration", "pause",  "speed",
                               "volume",   "width",    "height", "paused-for-cache",
-                              "eof-reached", "video-format", "audio-format"};
+                              "eof-reached", "video-format", "audio-format", "cache-speed"};
     for (const char* name : observed) {
         mpv_observe_property(handle, 0, name, MPV_FORMAT_NONE);
     }
@@ -522,6 +541,10 @@ std::string MpvPlayer::option(const std::string& name) const {
 std::string MpvPlayer::property(const std::string& name) const {
     return impl_->getString(name.c_str());
 }
+
+double MpvPlayer::timePosition() const { return impl_->getDouble("time-pos"); }
+
+double MpvPlayer::durationSeconds() const { return impl_->getDouble("duration"); }
 
 PlaybackState MpvPlayer::state() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);

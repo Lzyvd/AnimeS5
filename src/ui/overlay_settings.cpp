@@ -18,6 +18,7 @@
 #include "../core/store.hpp"
 #include "../core/util.hpp"
 #include "../player/super_res.hpp"
+#include "quick_wheel.hpp"
 #include "../rule/rule_engine.hpp"
 #include "overlay_base.hpp"
 
@@ -901,6 +902,63 @@ private:
                 list->addView(loadingRow);
             }
 
+            // The fullscreen quick wheel: four directions, each bound to an
+            // action, plus how far "快捷跳过" jumps.
+            {
+                struct Slot {
+                    const char* label;
+                    const char* hint;
+                    const char* key;
+                    const char* fallback;
+                };
+                const Slot slots[] = {
+                    {"快捷轮盘 · 上", "全屏按住 L2 向上推右摇杆", settings::kQuickWheelUp, "danmaku"},
+                    {"快捷轮盘 · 下", "全屏按住 L2 向下推右摇杆", settings::kQuickWheelDown, "skip"},
+                    {"快捷轮盘 · 左", "全屏按住 L2 向左推右摇杆", settings::kQuickWheelLeft, "prev"},
+                    {"快捷轮盘 · 右", "全屏按住 L2 向右推右摇杆", settings::kQuickWheelRight, "next"},
+                };
+                std::vector<std::string> labels;
+                std::vector<std::string> values;
+                for (const auto& action : quickWheelActions()) {
+                    labels.push_back(action.label);
+                    values.push_back(action.id);
+                }
+                for (const auto& slot : slots) {
+                    auto* row = new SettingRow(slot.label, slot.hint, []() {});
+                    row->setValue(quickWheelActionLabel(quickWheelSlot(slot.key, slot.fallback)));
+                    const std::string key = slot.key;
+                    const std::string fallback = slot.fallback;
+                    row->registerClickAction([row, key, fallback, labels, values](brls::View*) {
+                        pickValue("快捷轮盘动作", labels, values,
+                                  quickWheelSlot(key.c_str(), fallback.c_str()),
+                                  [row, key](const std::string& value) {
+                                      Settings::instance().setString(key, value);
+                                      Settings::instance().save();
+                                      row->setValue(quickWheelActionLabel(value));
+                                  });
+                        return true;
+                    });
+                    list->addView(row);
+                }
+                auto* skipRow = new SettingRow("快捷跳过时长", "快捷跳过默认向前跳过的秒数", []() {});
+                skipRow->setValue(std::to_string(quickSkipSeconds()) + " 秒");
+                skipRow->registerClickAction([skipRow](brls::View*) {
+                    const std::vector<std::string> labels = {"30 秒", "60 秒", "80 秒",
+                                                             "90 秒", "120 秒", "180 秒"};
+                    const std::vector<std::string> values = {"30", "60", "80",
+                                                             "90", "120", "180"};
+                    pickValue("快捷跳过时长", labels, values, std::to_string(quickSkipSeconds()),
+                              [skipRow](const std::string& value) {
+                                  const int seconds = parseInt(value, 80);
+                                  Settings::instance().setInt(settings::kQuickSkipSeconds, seconds);
+                                  Settings::instance().save();
+                                  skipRow->setValue(std::to_string(seconds) + " 秒");
+                              });
+                    return true;
+                });
+                list->addView(skipRow);
+            }
+
             auto addToggle = [list](const std::string& label, const std::string& hint,
                                     const char* key, bool fallback) {
                 auto* row = new SettingRow(label, hint, []() {});
@@ -1204,7 +1262,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.11\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.12\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"

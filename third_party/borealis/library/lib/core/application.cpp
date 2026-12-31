@@ -899,6 +899,9 @@ void Application::frame()
     // Begin frame and clear
     videoContext->beginFrame();
     videoContext->clear(Application::getTheme().getColor("brls/clear"));
+    // Video frames are rendered after the back buffer has been cleared and
+    // before nanovg starts its frame, so the UI samples them in the same frame.
+    preFrameEvent.fire();
     float scaleFactor = videoContext->getScaleFactor();
 
     nvgBeginFrame(frameContext.vg, Application::windowWidth, Application::windowHeight, scaleFactor);
@@ -1380,6 +1383,11 @@ Event<InputType>* Application::getGlobalInputTypeChangeEvent()
 VoidEvent* Application::getRunLoopEvent()
 {
     return &Application::runLoopEvent;
+}
+
+VoidEvent* Application::getPreFrameEvent()
+{
+    return &Application::preFrameEvent;
 }
 
 VoidEvent* Application::getExitEvent()

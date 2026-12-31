@@ -9,6 +9,7 @@
 #include <borealis/core/input.hpp>
 #include <borealis/views/button.hpp>
 #include <nanovg.h>
+#include <borealis/extern/nanovg/stb_image.h>
 
 #include "../core/image_cache.hpp"
 #include "../core/logger.hpp"
@@ -23,10 +24,160 @@ namespace {
 
 NVGcolor nvg(const Color& color) { return nvgRGBAf(color.r, color.g, color.b, color.a); }
 
-/// The button glyph borealis draws for a controller button.
-std::string buttonGlyph(int button) {
-    return brls::Hint::getKeyIcon(static_cast<brls::ControllerButton>(button));
-}
+/// A PS5 controller button drawn as vector shapes instead of a font glyph.
+/// The bundled icon font was unreliable on the console (hints fell back to
+/// ABXY letters), so the face buttons are cross / circle / square / triangle
+/// drawn directly with nanovg, and the shoulders/triggers use short labels.
+class ButtonGlyphView : public brls::View {
+public:
+    ButtonGlyphView(int button, NVGcolor color) : color_(color) {
+        button_ = static_cast<int>(
+            brls::InputManager::mapControllerState(static_cast<brls::ControllerButton>(button)));
+        this->setWidth(32.0f);
+        this->setHeight(32.0f);
+        this->setFocusable(false);
+    }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height, brls::Style style,
+              brls::FrameContext* ctx) override {
+        (void)style;
+        (void)ctx;
+        const float cx = x + width * 0.5f;
+        const float cy = y + height * 0.5f;
+        const float r = std::min(width, height) * 0.37f;
+        nvgSave(vg);
+        nvgStrokeColor(vg, color_);
+        nvgFillColor(vg, color_);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgLineJoin(vg, NVG_ROUND);
+
+        auto label = [&](const char* text, float size) {
+            nvgFontFaceId(vg, brls::Application::getFont(brls::FONT_REGULAR));
+            nvgFontSize(vg, size);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgText(vg, cx, cy + 0.5f, text, nullptr);
+        };
+        auto ring = [&](float radius, float thickness) {
+            nvgStrokeWidth(vg, thickness);
+            nvgBeginPath(vg);
+            nvgCircle(vg, cx, cy, radius);
+            nvgStroke(vg);
+        };
+
+        switch (button_) {
+            case brls::BUTTON_A: {  // cross: just an X, like the DualSense face button
+                const float stroke = std::max(2.4f, r * 0.34f);
+                const float arm = r * 0.78f;
+                nvgStrokeWidth(vg, stroke);
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx - arm, cy - arm);
+                nvgLineTo(vg, cx + arm, cy + arm);
+                nvgMoveTo(vg, cx + arm, cy - arm);
+                nvgLineTo(vg, cx - arm, cy + arm);
+                nvgStroke(vg);
+                break;
+            }
+            case brls::BUTTON_B:  // circle
+                ring(r, std::max(2.0f, r * 0.28f));
+                break;
+            case brls::BUTTON_X: {  // square
+                const float half = r * 0.86f;
+                nvgStrokeWidth(vg, std::max(2.0f, r * 0.28f));
+                nvgBeginPath(vg);
+                nvgRect(vg, cx - half, cy - half, half * 2.0f, half * 2.0f);
+                nvgStroke(vg);
+                break;
+            }
+            case brls::BUTTON_Y: {  // triangle
+                nvgStrokeWidth(vg, std::max(2.0f, r * 0.28f));
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx, cy - r * 1.02f);
+                nvgLineTo(vg, cx + r * 0.98f, cy + r * 0.74f);
+                nvgLineTo(vg, cx - r * 0.98f, cy + r * 0.74f);
+                nvgClosePath(vg);
+                nvgStroke(vg);
+                break;
+            }
+            case brls::BUTTON_LB:
+                label("L1", 17.0f);
+                break;
+            case brls::BUTTON_RB:
+                label("R1", 17.0f);
+                break;
+            case brls::BUTTON_LT:
+                label("L2", 17.0f);
+                break;
+            case brls::BUTTON_RT:
+                label("R2", 17.0f);
+                break;
+            case brls::BUTTON_LSB:
+            case brls::BUTTON_RSB: {
+                ring(r * 0.95f, std::max(1.8f, r * 0.22f));
+                label(button_ == brls::BUTTON_LSB ? "L" : "R", r * 0.95f);
+                break;
+            }
+            case brls::BUTTON_UP:
+            case brls::BUTTON_NAV_UP: {
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx, cy - r * 0.75f);
+                nvgLineTo(vg, cx + r * 0.8f, cy + r * 0.55f);
+                nvgLineTo(vg, cx - r * 0.8f, cy + r * 0.55f);
+                nvgClosePath(vg);
+                nvgFill(vg);
+                break;
+            }
+            case brls::BUTTON_DOWN:
+            case brls::BUTTON_NAV_DOWN: {
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx, cy + r * 0.75f);
+                nvgLineTo(vg, cx + r * 0.8f, cy - r * 0.55f);
+                nvgLineTo(vg, cx - r * 0.8f, cy - r * 0.55f);
+                nvgClosePath(vg);
+                nvgFill(vg);
+                break;
+            }
+            case brls::BUTTON_LEFT:
+            case brls::BUTTON_NAV_LEFT: {
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx - r * 0.75f, cy);
+                nvgLineTo(vg, cx + r * 0.55f, cy - r * 0.8f);
+                nvgLineTo(vg, cx + r * 0.55f, cy + r * 0.8f);
+                nvgClosePath(vg);
+                nvgFill(vg);
+                break;
+            }
+            case brls::BUTTON_RIGHT:
+            case brls::BUTTON_NAV_RIGHT: {
+                nvgBeginPath(vg);
+                nvgMoveTo(vg, cx + r * 0.75f, cy);
+                nvgLineTo(vg, cx - r * 0.55f, cy - r * 0.8f);
+                nvgLineTo(vg, cx - r * 0.55f, cy + r * 0.8f);
+                nvgClosePath(vg);
+                nvgFill(vg);
+                break;
+            }
+            case brls::BUTTON_BACK:
+            case brls::BUTTON_START: {
+                nvgStrokeWidth(vg, std::max(2.2f, r * 0.26f));
+                for (int i = -1; i <= 1; ++i) {
+                    nvgBeginPath(vg);
+                    nvgMoveTo(vg, cx - r * 0.7f, cy + static_cast<float>(i) * r * 0.52f);
+                    nvgLineTo(vg, cx + r * 0.7f, cy + static_cast<float>(i) * r * 0.52f);
+                    nvgStroke(vg);
+                }
+                break;
+            }
+            default:
+                label("•", 18.0f);
+                break;
+        }
+        nvgRestore(vg);
+    }
+
+private:
+    int button_ = 0;
+    NVGcolor color_;
+};
 
 /// The first focusable view that is actually visible in the subtree. A
 /// container with focusable children (a scrolling frame, for example) yields
@@ -67,9 +218,12 @@ bool subtreeContains(brls::View* root, brls::View* target) {
     return false;
 }
 
-/// The shell's background: the theme background colour, and when the
-/// background setting asks for it, the current anime's picture across the
-/// upper screen fading into the background colour towards the bottom.
+/// The shell's background: the theme background colour (which the frame clear
+/// already paints), plus, when the background setting asks for it, the current
+/// anime's picture fading into the background colour. The picture, the top
+/// scrim and the vertical fade are baked into one texture when the cover
+/// changes so each frame samples a single quad instead of redrawing the image
+/// and two full-screen gradients at 4K.
 class BackdropView : public brls::View {
 public:
     BackdropView() {
@@ -80,6 +234,7 @@ public:
         this->setHeightPercentage(100);
         this->setFocusable(false);
         gradient_ = Settings::instance().getString(settings::kBackground, "gradient") != "plain";
+        bg_ = currentScheme().background;
     }
 
     ~BackdropView() override {
@@ -98,26 +253,42 @@ public:
         url_ = url;
         const int token = ++request_;
         if (url.empty()) return;
+        const Color bg = bg_;
+        auto aliveFlag = alive;
+
+        // Decoding and baking always happens on a worker thread; only the
+        // texture upload returns to the UI thread. `bg` is captured by value
+        // so the worker never dereferences this BackdropView, which may be
+        // destroyed by a theme/scale reload while an image is still loading.
+        auto startBake = [this, aliveFlag, bg, token](std::string bytes) {
+            if (bytes.empty() || !aliveFlag->load()) return;
+            ThreadPool::instance().post([this, aliveFlag, bg, token,
+                                          bytes = std::move(bytes)]() {
+                if (!aliveFlag->load()) return;
+                std::vector<unsigned char> pixels;
+                int w = 0;
+                int h = 0;
+                if (!bake(bytes, bg, pixels, w, h)) return;
+                brls::sync([this, aliveFlag, token, pixels = std::move(pixels), w, h]() {
+                    if (!aliveFlag->load() || token != request_) return;
+                    applyPixels(pixels.data(), w, h);
+                });
+            });
+        };
 
         // A bundled ambient backdrop for the offline snapshot covers.
         if (startsWith(url, "offline:")) {
             const std::string id = url.substr(8);
             std::string bytes;
-            if (fsutil::readFile(paths::assetsRoot() + "/data/backdrops/" + id + ".jpg", bytes) &&
-                !bytes.empty()) {
-                applyBytes(bytes);
-                return;
+            if (fsutil::readFile(paths::assetsRoot() + "/data/backdrops/" + id + ".jpg", bytes)) {
+                startBake(std::move(bytes));
             }
+            return;
         }
-        auto aliveFlag = alive;
         ImageCache::instance().load(
             BangumiApi::accelerateImage(url),
-            [this, aliveFlag, token](const std::string& bytes) {
-                if (bytes.empty()) return;
-                brls::sync([this, aliveFlag, token, bytes]() {
-                    if (!aliveFlag->load() || token != request_) return;
-                    applyBytes(bytes);
-                });
+            [startBake](const std::string& bytes) {
+                if (!bytes.empty()) startBake(bytes);
             });
     }
 
@@ -125,12 +296,6 @@ public:
               brls::FrameContext* ctx) override {
         (void)style;
         (void)ctx;
-        const Md3Scheme scheme = currentScheme();
-        const Color bg = scheme.background;
-        nvgBeginPath(vg);
-        nvgRect(vg, x, y, width, height);
-        nvgFillColor(vg, nvg(bg));
-        nvgFill(vg);
         if (!gradient_ || texture == 0) return;
 
         int iw = 0;
@@ -138,8 +303,9 @@ public:
         nvgImageSize(vg, texture, &iw, &ih);
         if (iw <= 0 || ih <= 0) return;
 
-        // Cover-fit the picture over the screen, slightly zoomed, anchored so
-        // the upper-middle of the artwork is what shows behind the header.
+        // Cover-fit the (already faded) picture over the screen, slightly
+        // zoomed, anchored so the upper-middle of the artwork is behind the
+        // header.
         const float scale = std::max(width / static_cast<float>(iw),
                                      height / static_cast<float>(ih)) * 1.08f;
         const float drawnW = iw * scale;
@@ -151,47 +317,68 @@ public:
         nvgRect(vg, x, y, width, height);
         nvgFillPaint(vg, image);
         nvgFill(vg);
-
-        // A soft scrim behind the menu bar so its text stays readable.
-        const float topH = layout::menuBarHeight * 1.8f;
-        NVGpaint topScrim = nvgLinearGradient(vg, x, y, x, y + topH,
-                                              nvgRGBAf(bg.r, bg.g, bg.b, 0.62f),
-                                              nvgRGBAf(bg.r, bg.g, bg.b, 0.0f));
-        nvgBeginPath(vg);
-        nvgRect(vg, x, y, width, topH);
-        nvgFillPaint(vg, topScrim);
-        nvgFill(vg);
-
-        // The middle gradient: the picture fades into the background colour.
-        const float fadeStart = height * 0.16f;
-        const float fadeEnd = height * 0.84f;
-        NVGpaint fade = nvgLinearGradient(vg, x, y + fadeStart, x, y + fadeEnd,
-                                          nvgRGBAf(bg.r, bg.g, bg.b, 0.0f),
-                                          nvgRGBAf(bg.r, bg.g, bg.b, 1.0f));
-        nvgBeginPath(vg);
-        nvgRect(vg, x, y + fadeStart, width, fadeEnd - fadeStart);
-        nvgFillPaint(vg, fade);
-        nvgFill(vg);
-        nvgBeginPath(vg);
-        nvgRect(vg, x, y + fadeEnd, width, std::max(0.0f, height - fadeEnd));
-        nvgFillColor(vg, nvg(bg));
-        nvgFill(vg);
     }
 
 private:
     bool gradient_ = true;
+    Color bg_;
     int texture = 0;
     int request_ = 0;
     std::string url_;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
-    void applyBytes(const std::string& bytes) {
+    /// Decodes the JPEG and blends the top scrim and the vertical fade into
+    /// its pixels. The geometry matches the logical canvas's aspect ratio and
+    /// menu bar height.
+    static bool bake(const std::string& bytes, const Color& bg,
+                     std::vector<unsigned char>& out, int& width, int& height) {
+        int comp = 0;
+        unsigned char* pixels = stbi_load_from_memory(
+            reinterpret_cast<const unsigned char*>(bytes.data()),
+            static_cast<int>(bytes.size()), &width, &height, &comp, 4);
+        if (pixels == nullptr || width <= 0 || height <= 0) return false;
+        const float sw = 1280.0f;
+        const float sh = 720.0f;
+        const float scale = std::max(sw / width, sh / height) * 1.08f;
+        const float drawnH = height * scale;
+        const float dy = (sh - drawnH) * 0.30f;
+        const float canvasH =
+            static_cast<float>(std::max(1u, brls::Application::ORIGINAL_WINDOW_HEIGHT));
+        const float topFrac =
+            std::min(0.45f, std::max(0.05f, (layout::menuBarHeight * 1.8f) / canvasH));
+        out.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+        for (int py = 0; py < height; ++py) {
+            const float screenY = dy + (static_cast<float>(py) + 0.5f) * scale;
+            const float norm = screenY / sh;
+            float factor = 0.0f;
+            if (norm < 0.0f) {
+                factor = 0.62f;
+            } else if (norm < topFrac) {
+                factor = 0.62f * (1.0f - norm / topFrac);
+            }
+            const float fade = std::min(1.0f, std::max(0.0f, (norm - 0.16f) / (0.84f - 0.16f)));
+            factor = std::max(factor, fade);
+            const unsigned char* src = pixels + static_cast<size_t>(py) * width * 4;
+            unsigned char* dst = out.data() + static_cast<size_t>(py) * width * 4;
+            for (int px = 0; px < width; ++px) {
+                const float inv = 1.0f - factor;
+                for (int c = 0; c < 3; ++c) {
+                    const float channel = c == 0 ? bg.r : (c == 1 ? bg.g : bg.b);
+                    const float value = src[px * 4 + c] * inv + channel * 255.0f * factor;
+                    dst[px * 4 + c] = static_cast<unsigned char>(
+                        std::min(255.0f, std::max(0.0f, value + 0.5f)));
+                }
+                dst[px * 4 + 3] = 255;
+            }
+        }
+        stbi_image_free(pixels);
+        return true;
+    }
+
+    void applyPixels(const unsigned char* pixels, int w, int h) {
         NVGcontext* vg = brls::Application::getNVGContext();
-        if (vg == nullptr) return;
-        const int fresh = nvgCreateImageMem(vg, 0,
-                                            reinterpret_cast<unsigned char*>(
-                                                const_cast<char*>(bytes.data())),
-                                            static_cast<int>(bytes.size()));
+        if (vg == nullptr || pixels == nullptr || w <= 0 || h <= 0) return;
+        const int fresh = nvgCreateImageRGBA(vg, w, h, 0, pixels);
         if (fresh == 0) return;
         if (texture != 0) nvgDeleteImage(vg, texture);
         texture = fresh;
@@ -287,11 +474,7 @@ void HintBar::setHints(const std::vector<ButtonHint>& hints) {
         pill->setAlignItems(brls::AlignItems::CENTER);
         pill->setJustifyContent(brls::JustifyContent::CENTER);
 
-        auto* glyph = new brls::Label();
-        glyph->setText(buttonGlyph(hint.button));
-        glyph->setFontSize(30.0f);
-        glyph->setTextColor(nvg(scheme.onPrimaryContainer));
-        pill->addView(glyph);
+        pill->addView(new ButtonGlyphView(hint.button, nvg(scheme.onPrimaryContainer)));
         item->addView(pill);
 
         auto* text = new brls::Label();
@@ -806,7 +989,8 @@ ShellPage::ShellPage() : brls::Box(brls::Axis::COLUMN) {
 Shell::Shell() : brls::Box(brls::Axis::COLUMN) {
     this->setWidthPercentage(100);
     this->setHeightPercentage(100);
-    this->setBackgroundColor(nvg(currentScheme().background));
+    // The frame clear already paints the theme background; a background colour
+    // here would add a second full-screen fill every frame.
 
     // Background first so every other child draws over it.
     backdrop = new BackdropView();
@@ -929,6 +1113,14 @@ void Shell::updateMenuSelection() { menuBar->setSelected(static_cast<int>(curren
 
 void Shell::setHints(const std::vector<ButtonHint>& hints) { hintBar->setHints(hints); }
 
+void Shell::setUnderlyingVisible(bool visible) {
+    const brls::Visibility mode = visible ? brls::Visibility::VISIBLE : brls::Visibility::GONE;
+    if (backdrop != nullptr) backdrop->setVisibility(mode);
+    if (menuBar != nullptr) menuBar->setVisibility(mode);
+    if (contentArea != nullptr) contentArea->setVisibility(mode);
+    if (hintBar != nullptr) hintBar->setVisibility(mode);
+}
+
 void Shell::pushOverlay(brls::View* view) {
     if (view == nullptr) return;
     // Absolutely positioned so it covers the whole shell instead of becoming
@@ -957,8 +1149,14 @@ void Shell::pushOverlay(brls::View* view) {
     Logger::instance().info("overlay", "push depth=" + std::to_string(overlays.size() + 1));
     markStage("animes5: overlay-push");
     focusBeforeOverlay.push_back(brls::Application::getCurrentFocus());
+    // Only the topmost overlay needs to draw; the one below is hidden until
+    // this one closes (the frame clear paints the background behind both).
+    if (!overlays.empty()) overlays.back()->setVisibility(brls::Visibility::GONE);
     this->addView(view);
     overlays.push_back(view);
+    // An overlay paints an opaque screen; skip drawing the page layer below it
+    // (its background, cards, menu and hints) while it is open.
+    if (overlays.size() == 1) setUnderlyingVisible(false);
     // The overlay takes the input; otherwise buttons would still reach the
     // page behind it.
     brls::Application::giveFocus(view);
@@ -976,7 +1174,18 @@ void Shell::popOverlay() {
     }
 
     if (!disabledUnderlying.empty()) {
-        for (auto* target : disabledUnderlying.back()) target->setFocusable(true);
+        // The layer below may have rebuilt its rows while the overlay was
+        // open (async page results). Only touch views that are still in the
+        // live tree; a stale pointer is compared by address, never
+        // dereferenced.
+        auto stillInTree = [this](brls::View* target) {
+            if (!overlays.empty()) return subtreeContains(overlays.back(), target);
+            return subtreeContains(menuBar, target) || subtreeContains(contentArea, target) ||
+                   subtreeContains(hintBar, target);
+        };
+        for (auto* target : disabledUnderlying.back()) {
+            if (stillInTree(target)) target->setFocusable(true);
+        }
         disabledUnderlying.pop_back();
     }
 
@@ -984,6 +1193,11 @@ void Shell::popOverlay() {
     // removeView queues the deletion for the end of the frame: the view may
     // still be the one running the action that asked for the close.
     this->removeView(top);
+    if (!overlays.empty()) {
+        overlays.back()->setVisibility(brls::Visibility::VISIBLE);
+    } else {
+        setUnderlyingVisible(true);
+    }
 
     // Put the focus back where it was before the overlay opened, provided that
     // view is still part of the layer underneath. This keeps the episode the
@@ -1000,8 +1214,7 @@ void Shell::popOverlay() {
                 : (subtreeContains(menuBar, previousFocus) ||
                    subtreeContains(contentArea, previousFocus) ||
                    subtreeContains(hintBar, previousFocus));
-        if (inTree && previousFocus->isFocusable() &&
-            previousFocus->getVisibility() == brls::Visibility::VISIBLE) {
+        if (inTree && previousFocus->isFocusable() && isEffectivelyVisible(previousFocus)) {
             brls::Application::giveFocus(previousFocus);
             restored = brls::Application::getCurrentFocus() != nullptr;
         }
@@ -1027,8 +1240,6 @@ void Shell::reloadTheme(const std::string& reopenSettings) {
         this->removeView(contentArea);
         this->removeView(hintBar);
         if (backdrop != nullptr) this->removeView(backdrop);
-
-        this->setBackgroundColor(nvg(currentScheme().background));
 
         backdrop = new BackdropView();
         this->addView(backdrop, 0);

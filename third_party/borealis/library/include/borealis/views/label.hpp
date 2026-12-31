@@ -155,6 +155,7 @@ class Label : public View
   protected:
     std::string truncatedText;
     std::string fullText;
+    std::string sourceText;  ///< last text passed to setText, for cheap dedupe
 
     int font;
     float fontSize;

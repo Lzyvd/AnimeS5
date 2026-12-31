@@ -536,11 +536,25 @@ void SDLInputManager::updateUnifiedControllerState(ControllerState* state)
     state->buttons[BUTTON_NAV_DOWN] |= state->buttons[BUTTON_DOWN];
     state->buttons[BUTTON_NAV_LEFT] |= state->buttons[BUTTON_LEFT];
 
-    // Desktop testing shortcuts: F1/F2 = Y/X, F3/F4 = LB/RB.
+    // Desktop testing shortcuts only (F1/F2 = Y/X, F3/F4 = LB/RB,
+    // F5/F6 = LT/RT, numpad 8/2/4/6 = right stick). Guarded so a USB keyboard
+    // on a console can never trigger them.
+#if !defined(PS5) && !defined(__PS5__) && !defined(PS4) && !defined(__PSV__) &&     !defined(__SWITCH__) && !defined(ANDROID) && !defined(IOS) && !defined(TVOS)
     state->buttons[BUTTON_Y] |= getKeyboardKeys(SDL_SCANCODE_F1);
     state->buttons[BUTTON_X] |= getKeyboardKeys(SDL_SCANCODE_F2);
     state->buttons[BUTTON_LB] |= getKeyboardKeys(SDL_SCANCODE_F3);
     state->buttons[BUTTON_RB] |= getKeyboardKeys(SDL_SCANCODE_F4);
+    state->buttons[BUTTON_LT] |= getKeyboardKeys(SDL_SCANCODE_F5);
+    state->buttons[BUTTON_RT] |= getKeyboardKeys(SDL_SCANCODE_F6);
+    if (getKeyboardKeys(SDL_SCANCODE_KP_8)) state->axes[RIGHT_Y] = -1.0f;
+    if (getKeyboardKeys(SDL_SCANCODE_KP_5)) {
+        state->axes[RIGHT_Y] = 0.0f;
+        state->axes[RIGHT_X] = 0.0f;
+    }
+    if (getKeyboardKeys(SDL_SCANCODE_KP_2)) state->axes[RIGHT_Y] = 1.0f;
+    if (getKeyboardKeys(SDL_SCANCODE_KP_4)) state->axes[RIGHT_X] = -1.0f;
+    if (getKeyboardKeys(SDL_SCANCODE_KP_6)) state->axes[RIGHT_X] = 1.0f;
+#endif
 }
 
 void SDLInputManager::updateControllerState(ControllerState* state, int controller)
@@ -559,10 +573,12 @@ void SDLInputManager::updateControllerState(ControllerState* state, int controll
     state->buttons[BUTTON_LT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 3276.7f;
     state->buttons[BUTTON_RT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 3276.7f;
 
-    state->buttons[BUTTON_NAV_UP]    = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) < -16383.5f || state->buttons[BUTTON_UP];
-    state->buttons[BUTTON_NAV_RIGHT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > 16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) > 16383.5f || state->buttons[BUTTON_RIGHT];
-    state->buttons[BUTTON_NAV_DOWN]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > 16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) > 16383.5f || state->buttons[BUTTON_DOWN];
-    state->buttons[BUTTON_NAV_LEFT]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) < -16383.5f || state->buttons[BUTTON_LEFT];
+    // Only the left stick navigates; the right stick belongs to the player
+    // (the fullscreen quick wheel reads its axes directly).
+    state->buttons[BUTTON_NAV_UP]    = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -16383.5f || state->buttons[BUTTON_UP];
+    state->buttons[BUTTON_NAV_RIGHT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > 16383.5f || state->buttons[BUTTON_RIGHT];
+    state->buttons[BUTTON_NAV_DOWN]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > 16383.5f || state->buttons[BUTTON_DOWN];
+    state->buttons[BUTTON_NAV_LEFT]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -16383.5f || state->buttons[BUTTON_LEFT];
 
     for (size_t i = 0; i < SDL_GAMEPAD_AXIS_MAX; i++)
     {

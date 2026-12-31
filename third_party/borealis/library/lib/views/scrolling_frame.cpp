@@ -108,6 +108,15 @@ void ScrollingFrame::setupScrollingIndicator()
     Box::addView(scrollingIndicator);
 }
 
+bool ScrollingFrame::getClipBounds(float* x, float* y, float* width, float* height)
+{
+    *x      = this->getX();
+    *y      = this->getScrollingAreaTopBoundary();
+    *width  = this->getWidth();
+    *height = this->getScrollingAreaHeight();
+    return true;
+}
+
 void ScrollingFrame::updateScrollingIndicatior()
 {
     float contentHeight = getContentHeight();
@@ -115,15 +124,40 @@ void ScrollingFrame::updateScrollingIndicatior()
 
     if (contentHeight <= viewHeight || !showScrollingIndicator)
     {
-        scrollingIndicator->setAlpha(0);
+        if (lastIndicatorAlpha != 0.0f)
+        {
+            lastIndicatorAlpha = 0.0f;
+            scrollingIndicator->setAlpha(0);
+        }
+        lastIndicatorHeight = -1.0f;
+        lastIndicatorOffset = -1.0f;
+        lastIndicatorX      = -1.0e9f;
         return;
     }
 
-    scrollingIndicator->setAlpha(contentHeight <= viewHeight ? 0 : 0.3f);
-    scrollingIndicator->setHeight(viewHeight / contentHeight * viewHeight);
+    // Only touch the indicator when something actually changed: setHeight and
+    // setDetachedPosition invalidate the layout tree, which used to force a
+    // complete Yoga relayout on every single frame while scrolling.
+    if (lastIndicatorAlpha != 0.3f)
+    {
+        lastIndicatorAlpha = 0.3f;
+        scrollingIndicator->setAlpha(0.3f);
+    }
+    float indicatorHeight = viewHeight / contentHeight * viewHeight;
+    if (indicatorHeight != lastIndicatorHeight)
+    {
+        lastIndicatorHeight = indicatorHeight;
+        scrollingIndicator->setHeight(indicatorHeight);
+    }
 
     float scrollViewOffset = getContentOffsetY() / contentHeight * getHeight();
-    scrollingIndicator->setDetachedPosition(getWidth() - 14 - SCROLLING_INDICATOR_WIDTH, scrollViewOffset);
+    const float indicatorX = getWidth() - 14 - SCROLLING_INDICATOR_WIDTH;
+    if (scrollViewOffset != lastIndicatorOffset || indicatorX != lastIndicatorX)
+    {
+        lastIndicatorOffset = scrollViewOffset;
+        lastIndicatorX      = indicatorX;
+        scrollingIndicator->setDetachedPosition(indicatorX, scrollViewOffset);
+    }
 }
 
 void ScrollingFrame::draw(NVGcontext* vg, float x, float y, float width, float height, Style style, FrameContext* ctx)

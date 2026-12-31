@@ -221,6 +221,10 @@ public:
     /// Replaces the hint bar's contents.
     void setHints(const std::vector<ButtonHint>& hints);
 
+    /// Shows or hides the page layer under an overlay, so an opaque overlay
+    /// does not cause the whole page to be drawn and then covered.
+    void setUnderlyingVisible(bool visible);
+
     /// Pushes a full-screen view over the shell, such as a detail page.
     void pushOverlay(brls::View* view);
     void popOverlay();

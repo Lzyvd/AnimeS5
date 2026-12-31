@@ -184,6 +184,9 @@ class Box : public View
      */
     virtual void getCullingBounds(float* top, float* right, float* bottom, float* left);
 
+    /// Returns false unless this box clips its children (a ScrollingFrame).
+    virtual bool getClipBounds(float* x, float* y, float* width, float* height);
+
     /**
      * Registers an XML attribute to be forwarded to the given view. Works regardless of the target attribute type.
      * Useful to expose attributes of children views in the parent box without copy pasting them individually.

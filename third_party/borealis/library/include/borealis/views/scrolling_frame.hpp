@@ -63,6 +63,10 @@ class ScrollingFrame : public Box
     enum Sound getFocusSound() override;
     Rect getVisibleFrame();
 
+    /// Reports the scrolling viewport so Box::draw can cull children that are
+    /// scrolled out of sight (they would otherwise be tessellated every frame).
+    bool getClipBounds(float* x, float* y, float* width, float* height) override;
+
     /**
      * Sets the content view of this scrolling box. There can only be one
      * content view per scrolling box at a time.
@@ -129,6 +133,10 @@ class ScrollingFrame : public Box
     void updateScrollingIndicatior();
 
     Event<InputType>::Subscription inputTypeSubscription;
+    float lastIndicatorHeight = -1.0f;
+    float lastIndicatorAlpha  = -1.0f;
+    float lastIndicatorOffset = -1.0f;
+    float lastIndicatorX      = -1.0e9f;
 };
 
 } // namespace brls

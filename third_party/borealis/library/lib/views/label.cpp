@@ -349,6 +349,11 @@ std::string Label::STConverter(const std::string& text)
 
 void Label::setText(const std::string& text)
 {
+    // A label set to the same text every frame must not invalidate the whole
+    // layout tree each time. Compare against the original input: onLayout()
+    // rewrites truncatedText with an ellipsis, which used to defeat this.
+    if (this->sourceText == text) return;
+    this->sourceText = text;
 #ifdef OPENCC
     static bool trans = Application::getLocale() == LOCALE_ZH_HANT || Application::getLocale() == LOCALE_ZH_TW;
     if (trans && OPENCC_ON)

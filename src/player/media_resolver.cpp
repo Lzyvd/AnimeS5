@@ -1337,12 +1337,28 @@ bool MediaResolver::isDirectMediaUrl(const std::string& url) {
             return true;
         }
     }
-    // Some CDNs (Douyin) hide the extension behind a path slash and identify
-    // the stream in the query string instead.
+    // Some CDNs (Douyin / BytePlus VOD) hide the file extension behind a
+    // path slash and identify the stream in the path or query string instead.
     const std::string full = lowerAscii(url);
     if (full.find("mime_type=video") != std::string::npos ||
         full.find("mime_type=audio") != std::string::npos) {
         return true;
+    }
+    if (path.find("/video/tos/") != std::string::npos ||
+        path.find("/obj/tos-") != std::string::npos) {
+        return true;
+    }
+    // BytePlus / Douyin video CDN hosts serve raw video at extension-less
+    // paths. Image-only CDNs (byteimg, pstatp, douyinpic) are deliberately
+    // not listed: a cover URL must never be handed to the player.
+    const std::string host = urlHost(full);
+    for (const char* suffix : {"bytepluscdn.com", "douyinvod.com"}) {
+        const std::string s(suffix);
+        if (host == s || (host.size() > s.size() &&
+                          host.compare(host.size() - s.size(), s.size(), s) == 0 &&
+                          host[host.size() - s.size() - 1] == '.')) {
+            return true;
+        }
     }
     return false;
 }

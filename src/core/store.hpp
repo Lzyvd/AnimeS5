@@ -62,6 +62,11 @@ constexpr const char* kPlayerAutoSkip = "player_auto_skip";
 constexpr const char* kPlayerLowMemory = "player_low_memory";
 constexpr const char* kPlayerDefaultQuality = "player_default_quality";
 constexpr const char* kPlayerLoadingStyle = "player_loading_style";  // "log" | "animation"
+constexpr const char* kQuickWheelUp = "quick_wheel_up";
+constexpr const char* kQuickWheelDown = "quick_wheel_down";
+constexpr const char* kQuickWheelLeft = "quick_wheel_left";
+constexpr const char* kQuickWheelRight = "quick_wheel_right";
+constexpr const char* kQuickSkipSeconds = "quick_skip_seconds";
 
 constexpr const char* kUiScale = "ui_scale";                  // "standard" | "large" | "xlarge"
 constexpr const char* kDefaultUiScale = "xlarge";

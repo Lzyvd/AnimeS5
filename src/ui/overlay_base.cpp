@@ -43,9 +43,12 @@ brls::View* firstFocusable(brls::View* view) {
 Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
     this->setWidthPercentage(100);
     this->setHeightPercentage(100);
-    this->setBackgroundColor(nvgColor(currentScheme().background));
+    // No full-screen background fill: the frame clear already painted the
+    // theme background and the page layer below is hidden while an overlay is
+    // open.
 
     auto* bar = new brls::Box(brls::Axis::ROW);
+    titleBar = bar;
     bar->setWidthPercentage(100);
     bar->setHeight(layout::menuBarHeight);
     bar->setAlignItems(brls::AlignItems::CENTER);
@@ -69,6 +72,7 @@ Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
 
     auto* hints = new HintBar();
     hints->setHints({{brls::BUTTON_A, "确认"}, {brls::BUTTON_B, "返回"}});
+    hintBar = hints;
     this->addView(hints);
 
     this->registerAction("返回", brls::BUTTON_B, [this](brls::View*) {
@@ -92,6 +96,30 @@ brls::View* Overlay::getDefaultFocus() {
 void Overlay::setTitle(const std::string& title) { titleLabel->setText(title); }
 
 void Overlay::setCloseCallback(std::function<void()> callback) { onClose = std::move(callback); }
+
+void Overlay::setHints(const std::vector<std::pair<int, std::string>>& hints) {
+    auto* bar = dynamic_cast<HintBar*>(hintBar);
+    if (bar == nullptr) return;
+    std::vector<ButtonHint> converted;
+    converted.reserve(hints.size());
+    for (const auto& item : hints) converted.push_back({item.first, item.second});
+    bar->setHints(converted);
+}
+
+void Overlay::setChromeVisible(bool visible) {
+    chromeVisible_ = visible;
+    if (titleBar != nullptr) titleBar->setVisibility(visible ? brls::Visibility::VISIBLE
+                                                             : brls::Visibility::GONE);
+    if (hintBar != nullptr) hintBar->setVisibility(visible ? brls::Visibility::VISIBLE
+                                                           : brls::Visibility::GONE);
+    if (body != nullptr) {
+        if (visible) {
+            body->setPadding(space::lg, layout::sidePadding, space::md, layout::sidePadding);
+        } else {
+            body->setPadding(0, 0, 0, 0);
+        }
+    }
+}
 
 SettingRow::SettingRow(const std::string& title, const std::string& description,
                        std::function<void()> action)

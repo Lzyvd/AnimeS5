@@ -98,9 +98,14 @@ class DanmakuRepository {
 public:
     static DanmakuRepository& instance();
 
-    /// Fetches danmaku for a Bangumi subject and episode number, matching the
-    /// DanDanPlay episode automatically. Returns an empty list on failure.
-    std::vector<DanmakuEntry> forBangumiEpisode(int bangumiId, int episode);
+    /// Fetches danmaku for a Bangumi subject and episode number. The title is
+    /// used to match a public provider (Tencent Video, then Bilibili); when
+    /// both fail the old DanDanPlay lookup is tried as a last resort. Returns
+    /// an empty list on failure.
+    std::vector<DanmakuEntry> forBangumiEpisode(int bangumiId, int episode,
+                                                const std::string& titleCn = "",
+                                                const std::string& titleOriginal = "",
+                                                std::string* sourceOut = nullptr);
 
     /// Fetches danmaku for an explicit DanDanPlay episode id.
     std::vector<DanmakuEntry> forEpisodeId(int episodeId);

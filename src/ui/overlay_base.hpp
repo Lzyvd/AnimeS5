@@ -24,6 +24,14 @@ public:
     void setTitle(const std::string& title);
     void setCloseCallback(std::function<void()> callback);
 
+    /// Replaces the hint bar contents. `button` is a borealis controller button.
+    void setHints(const std::vector<std::pair<int, std::string>>& hints);
+
+    /// Immersive mode: hide the title bar and hint bar and remove the body
+    /// padding, so content (the video of the player) fills the whole screen.
+    void setChromeVisible(bool visible);
+    bool chromeVisible() const { return chromeVisible_; }
+
     /// Focus lands on the first visible control of the body, or on the overlay
     /// itself while its content is still loading, so the back action always
     /// responds even before anything focusable exists.
@@ -31,7 +39,10 @@ public:
 
 private:
     brls::Label* titleLabel = nullptr;
+    brls::Box* titleBar = nullptr;
     brls::Box* body = nullptr;
+    brls::View* hintBar = nullptr;
+    bool chromeVisible_ = true;
     std::function<void()> onClose;
 };
 

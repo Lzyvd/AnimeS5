@@ -1,3 +1,49 @@
+# AnimeS5 v1.0.12
+
+修复弹幕不可用、播放器简陋与按键提示布局，优化界面/视频帧率，新增 L1/R1 跳转提示、
+全屏快捷轮盘与全屏操作，补充缓冲网速显示。
+
+## 弹幕
+
+- `DanmakuRepository` 改用免鉴权公开源：腾讯视频（搜索 → 分集 → 分段弹幕）、Bilibili
+  （WBI 签名搜索 → 番剧分集 → 弹幕 XML），弹弹play 仅作为缓存兜底
+- 新增腾讯接口：`trpc.videosearch.../MbSearch`、`PageServer/GetPageData`（多页分集）、
+  `dm.video.qq.com/barrage/base|segment`；解析颜色、顶部/底部/滚动类型；并发拉取分片
+- 新增 Bilibili WBI 签名（MD5 + mixin key）与 XML 解析
+- 标题匹配支持「第一季/全集」变体，过滤 UGC 视频（`doc.dataType == 2`）
+- `DanmakuEngine::layout` 使用二分查找截取当前时间窗口、缓存文字宽度、调整过滤顺序
+- 播放页显示弹幕加载结果与来源提示；弹幕按画面区域布局，修复边缘裁切
+
+## 播放器
+
+- 播放页重做：进度条（自定义绘制）、时间/码率/缓冲网速、胶囊化控制条、状态栏
+- 视频板块可聚焦并绘制高亮边框，✕ 进入全屏；焦点变化时提示栏切换「全屏/确认」
+- 全屏：隐藏标题栏/提示栏/内边距，视频铺满；✕ 暂停继续、○ 退出、△ 切换进度条面板；
+  暂停徽章、中央 Toast
+- L1/R1 快退/快进 10 秒（中间显示 `-10 秒`/`+10 秒`），移除左右方向键绑定
+- 快捷轮盘：按住 L2 显示四向轮盘，右摇杆选择并保持，松开执行；默认上弹幕/下跳过(80s)/
+  左上一集/右下一集；`quick_wheel_*`、`quick_skip_seconds` 设置项
+- 缓冲网速：`PlaybackState.cacheSpeed`（mpv `cache-speed`），缓冲提示显示 KB/s
+- 视频帧在 `Application::preFrameEvent` 中渲染、帧交换后 `reportSwap`；固定 1920x1080
+  渲染目标；`video-sync=display-resample`、`interpolation=yes`、`tscale=oversample`
+- `time-pos`/`cache-speed` 属性变化限频刷新；错误提示限频并停止失败文件
+- 内置播放测试视频复制到数据目录缓存后播放；替换为 1280x720 High H.264 + AAC 立体声
+- `MediaResolver::isDirectMediaUrl` 识别 BytePlus/抖音 VOD 直链（`/video/tos/` 等）
+
+## 界面与性能
+
+- 按键提示改用 `ButtonGlyphView` 矢量绘制 PS5 图标（✕ ○ □ △、L1/R1/L2/R2 等）
+- `ScrollingFrame::updateScrollingIndicatior` 缓存上一次状态，避免每帧触发全树布局
+- `Label::setText` 文本未变化时直接返回
+- `Box::draw` 对滚动容器外子树整体裁剪（`getClipBounds`）
+- `BackdropView` 使用 stb_image 在后台线程解码并合成渐变/遮罩为单张纹理
+- 打开浮层时隐藏底层页面/菜单/提示栏/背景；隐藏上一个浮层；移除 Shell/Overlay 重复底色
+
+## 设置
+
+- 新增「快捷轮盘 · 上/下/左/右」「快捷跳过时长（30/60/80/90/120/180 秒）」
+- 版本显示 1.0.12，PS5 `01.012.000` / `01.12`
+
 # AnimeS5 v1.0.11
 
 修复高缩放界面遮挡与通知截断、播放页选集仅 3 项、播放测试崩溃、简介不显示、规则乱码、

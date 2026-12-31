@@ -217,7 +217,7 @@ brls::View* makeErrorBanner(Shell* shell, const std::string& summary,
     banner->setFocusable(true);
 
     auto* title = new brls::Label();
-    title->setText("网络加载失败 · 按 A 查看完整错误代码与联网测试");
+    title->setText("网络加载失败 · 按 × 键查看完整错误代码与联网测试");
     title->setFontSize(type::titleSmall);
     title->setTextColor(nvgColor(scheme.onErrorContainer));
     banner->addView(title);
@@ -569,7 +569,7 @@ private:
         body->clearViews();
         auto* empty = new EmptyState();
         empty->setTitle("搜索番剧");
-        empty->setMessage("按 A 输入关键词，按 Y 打开筛选。");
+        empty->setMessage("按 × 键输入关键词，按 △ 键打开筛选。");
         body->addView(empty);
     }
 
@@ -994,7 +994,7 @@ private:
         if (filtered.empty()) {
             auto* empty = new EmptyState();
             empty->setTitle("还没有追番");
-            empty->setMessage("在番剧详情页按 Y 即可加入追番。");
+            empty->setMessage("在番剧详情页按 △ 键即可加入追番。");
             body->addView(empty);
             return;
         }

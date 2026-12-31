@@ -27,6 +27,7 @@ struct PlaybackState {
     bool eof = false;
     double time = 0.0;       ///< seconds
     double duration = 0.0;   ///< seconds
+    double cacheSpeed = 0.0; ///< bytes per second while buffering
     double speed = 1.0;
     int64_t volume = 100;
     int width = 0;
@@ -112,6 +113,10 @@ public:
 
     /// The mpv property as a string, empty when it is not set.
     std::string property(const std::string& name) const;
+
+    /// Current playback position, queried cheaply once per rendered frame.
+    double timePosition() const;
+    double durationSeconds() const;
 
     // ---- state ----------------------------------------------------------
 
