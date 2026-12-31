@@ -260,8 +260,12 @@ public:
         ++chapterGeneration_;
     }
 
-    DetailOverlay(Shell* shell, const BangumiItem& item)
+    DetailOverlay(Shell* shell, const BangumiItem& item, const DetailResume* resume = nullptr)
         : Overlay(item.displayName()), shell_(shell), item_(item) {
+        if (resume != nullptr) {
+            resume_ = *resume;
+            hasResume_ = true;
+        }
         // The ambient backdrop follows the anime being looked at.
         if (shell != nullptr && !item.imageUrl.empty()) shell->setBackdropCover(item.imageUrl);
         auto* content = this->content();
@@ -379,7 +383,15 @@ public:
 
         applyItemMeta();
         refreshDetails();
+        if (hasResume_ && !resume_.pluginName.empty()) resumePending_ = true;
         searchSources();
+        if (hasResume_ && !resume_.sourceUrl.empty()) {
+            Plugin plugin;
+            if (PluginRepository::instance().find(resume_.pluginName, plugin)) {
+                resumePending_ = false;
+                loadChapters(plugin, resume_.sourceUrl);
+            }
+        }
     }
 
     void openCollectPicker() {
@@ -444,6 +456,11 @@ private:
     bool pendingFocusSource_ = false;
     bool detailsLoading_ = false;
     bool detailsFailed_ = false;
+    DetailResume resume_;
+    bool hasResume_ = false;
+    bool resumePending_ = false;
+    int resumeRoadIndex_ = -1;
+    int resumeEpisodeIndex_ = -1;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void applyItemMeta() {
@@ -739,6 +756,16 @@ private:
                     Logger::instance().info(
                         "rules", "source " + plugin.name + (ok ? " available" : " unavailable") +
                                      (ok ? " (" + std::to_string(entry.items.size()) + ")" : ": " + failure));
+
+                    // Restoring a history entry without a stored source URL:
+                    // load the recorded rule's source as soon as it is ready.
+                    if (resumePending_ && ok && entry.plugin.name == resume_.pluginName &&
+                        !entry.bestSrc.empty()) {
+                        resumePending_ = false;
+                        const Plugin matched = entry.plugin;
+                        const std::string matchedSource = entry.bestSrc;
+                        loadChapters(matched, matchedSource);
+                    }
                 });
             });
         }
@@ -805,12 +832,47 @@ private:
         });
         episodesBox->addView(header);
 
+        // Restoring from watch history: pick the same line and episode.
+        int initialRoad = 0;
+        int resumeEpisode = -1;
+        const bool restoreResume =
+            hasResume_ && (resume_.pluginName.empty() || plugin.name == resume_.pluginName);
+        if (restoreResume) {
+            if (!resume_.roadName.empty()) {
+                for (size_t i = 0; i < result.roads.size(); ++i) {
+                    if (result.roads[i].name == resume_.roadName) {
+                        initialRoad = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            const Road& road = result.roads[static_cast<size_t>(initialRoad)];
+            if (!resume_.episodeUrl.empty()) {
+                for (size_t i = 0; i < road.data.size(); ++i) {
+                    if (road.data[i] == resume_.episodeUrl) {
+                        resumeEpisode = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (resumeEpisode < 0 && resume_.episodeIndex >= 0 &&
+                resume_.episodeIndex < static_cast<int>(road.data.size())) {
+                resumeEpisode = resume_.episodeIndex;
+            }
+            resumeRoadIndex_ = initialRoad;
+            resumeEpisodeIndex_ = resumeEpisode;
+            hasResume_ = false;
+            if (shell_ != nullptr) {
+                showToast(shell_, "已恢复上次的源与选集");
+            }
+        }
+
         // A road picker, when the source publishes several lines.
         std::vector<std::string> roadNames;
         std::vector<bool> roadSelected;
         for (size_t i = 0; i < result.roads.size(); ++i) {
             roadNames.push_back(result.roads[i].name);
-            roadSelected.push_back(i == 0);
+            roadSelected.push_back(static_cast<int>(i) == initialRoad);
         }
         auto* roadRow = new ChipRow();
         roadRow->setChips(roadNames, roadSelected);
@@ -824,10 +886,16 @@ private:
         // The callback outlives renderChapters, so it owns a copy of the roads
         // instead of referencing the result parameter.
         auto roads = std::make_shared<std::vector<Road>>(result.roads);
-        auto renderRoad = [this, plugin, roads, episodeArea, item](int index) {
+        auto renderRoad = [this, plugin, roads, episodeArea, item, source](int index) {
             episodeArea->clearViews();
             if (index < 0 || index >= static_cast<int>(roads->size())) return;
             const Road& road = (*roads)[static_cast<size_t>(index)];
+            int focusIndex = -1;
+            if (index == resumeRoadIndex_) {
+                focusIndex = resumeEpisodeIndex_;
+                resumeRoadIndex_ = -1;
+                resumeEpisodeIndex_ = -1;
+            }
 
             // A malformed rule can publish fewer names than URLs; give the
             // unnamed episodes a numbered label instead of reading past the end.
@@ -847,10 +915,11 @@ private:
             int perRow = static_cast<int>((logicalW - 2.0f * layout::sidePadding - 60.0f) / 158.0f);
             if (perRow < 2) perRow = 2;
             if (perRow > 6) perRow = 6;
-            auto* column = new brls::Box(brls::Axis::COLUMN);
+            auto* column = new GridBox();
             column->setWidthPercentage(100);
             brls::Box* row = nullptr;
             brls::Button* firstEpisodeButton = nullptr;
+            brls::Button* resumeButton = nullptr;
             for (size_t i = 0; i < road.data.size(); ++i) {
                 if (i % static_cast<size_t>(perRow) == 0) {
                     row = new brls::Box(brls::Axis::ROW);
@@ -864,6 +933,7 @@ private:
                 button->setMarginBottom(space::xs);
                 button->setWidth(150.0f);
                 if (firstEpisodeButton == nullptr) firstEpisodeButton = button;
+                if (static_cast<int>(i) == focusIndex) resumeButton = button;
 
                 const std::string url = road.data[i];
                 const std::string name = allNames[i];
@@ -871,9 +941,9 @@ private:
                 const std::vector<std::string> allUrls = road.data;
                 const std::string roadName = road.name;
                 button->registerClickAction([this, plugin, url, name, episodeIndex, allUrls,
-                                             allNames, roadName, item](brls::View*) {
+                                             allNames, roadName, item, source](brls::View*) {
                     openPlayer(shell_, item, plugin.name, url, name, episodeIndex, allUrls,
-                               allNames, roadName);
+                               allNames, roadName, source);
                     return true;
                 });
                 row->addView(button);
@@ -882,8 +952,10 @@ private:
             episodeArea->addView(column);
             // The list was rebuilt under the old focus; land on episode one so
             // the remote always has a visible target again.
-            if (firstEpisodeButton != nullptr) {
-                brls::Application::giveFocus(firstEpisodeButton);
+            brls::Button* targetButton =
+                resumeButton != nullptr ? resumeButton : firstEpisodeButton;
+            if (targetButton != nullptr) {
+                brls::Application::giveFocus(targetButton);
             }
         };
 
@@ -893,15 +965,15 @@ private:
             }
             renderRoad(index);
         });
-        renderRoad(0);
+        renderRoad(initialRoad);
     }
 };
 
 }  // namespace
 
-void openDetail(Shell* shell, const BangumiItem& item) {
+void openDetail(Shell* shell, const BangumiItem& item, const DetailResume* resume) {
     if (shell == nullptr || item.id <= 0) return;
-    auto* overlay = new DetailOverlay(shell, item);
+    auto* overlay = new DetailOverlay(shell, item, resume);
     overlay->setCloseCallback([shell]() { shell->popOverlay(); });
     shell->pushOverlay(overlay);
 }
@@ -911,10 +983,11 @@ void openDetail(Shell* shell, const BangumiItem& item) {
 void openPlayer(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                 const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                 const std::vector<std::string>& roadEpisodes,
-                const std::vector<std::string>& roadNames, const std::string& roadName) {
+                const std::vector<std::string>& roadNames, const std::string& roadName,
+                const std::string& sourceUrl) {
     if (shell == nullptr) return;
     openPlayerOverlay(shell, item, pluginName, episodeUrl, episodeName, episodeIndex, roadEpisodes,
-                      roadNames, roadName);
+                      roadNames, roadName, sourceUrl);
 }
 
 // ------------------------------------------------------------ rule manager ---

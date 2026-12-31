@@ -699,6 +699,7 @@ private:
         if (id == "history") return "观看历史";
         if (id == "downloads") return "下载";
         if (id == "player") return "播放设置";
+        if (id == "wheel") return "快捷轮盘";
         if (id == "danmaku") return "弹幕设置";
         if (id == "network") return "网络与代理";
         if (id == "interface") return "界面";
@@ -866,42 +867,7 @@ private:
             return;
         }
 
-        if (id_ == "player") {
-            auto* testRow = new SettingRow("播放测试", "播放内置 6 秒测试视频，验证解码与渲染", []() {});
-            testRow->setValue("开始 ›");
-            testRow->registerClickAction([this](brls::View*) {
-                openPlaybackTestOverlay(shell_);
-                return true;
-            });
-            list->addView(testRow);
-
-            // What fills the video area while the stream is resolved/loaded:
-            // a progress animation or the request log (useful for debugging
-            // which parser/site failed).
-            {
-                auto loadingText = [](const std::string& value) {
-                    return value == "animation" ? std::string("加载动画")
-                                                : std::string("加载过程（调试）");
-                };
-                auto* loadingRow = new SettingRow("加载显示", "加载时显示动画或请求解析过程", []() {});
-                loadingRow->setValue(loadingText(Settings::instance().getString(
-                    settings::kPlayerLoadingStyle, "log")));
-                loadingRow->registerClickAction([loadingRow, loadingText](brls::View*) {
-                    const std::string current = Settings::instance().getString(
-                        settings::kPlayerLoadingStyle, "log");
-                    pickValue("播放加载显示", {"加载过程（调试）", "加载动画"},
-                              {"log", "animation"}, current,
-                              [loadingRow, loadingText](const std::string& value) {
-                                  Settings::instance().setString(settings::kPlayerLoadingStyle,
-                                                                 value);
-                                  Settings::instance().save();
-                                  loadingRow->setValue(loadingText(value));
-                              });
-                    return true;
-                });
-                list->addView(loadingRow);
-            }
-
+        if (id_ == "wheel") {
             // The fullscreen quick wheel: four directions, each bound to an
             // action, plus how far "快捷跳过" jumps.
             {
@@ -957,6 +923,45 @@ private:
                     return true;
                 });
                 list->addView(skipRow);
+            }
+
+            return;
+        }
+
+        if (id_ == "player") {
+            auto* testRow = new SettingRow("播放测试", "播放内置 6 秒测试视频，验证解码与渲染", []() {});
+            testRow->setValue("开始 ›");
+            testRow->registerClickAction([this](brls::View*) {
+                openPlaybackTestOverlay(shell_);
+                return true;
+            });
+            list->addView(testRow);
+
+            // What fills the video area while the stream is resolved/loaded:
+            // a progress animation or the request log (useful for debugging
+            // which parser/site failed).
+            {
+                auto loadingText = [](const std::string& value) {
+                    return value == "animation" ? std::string("加载动画")
+                                                : std::string("加载过程（调试）");
+                };
+                auto* loadingRow = new SettingRow("加载显示", "加载时显示动画或请求解析过程", []() {});
+                loadingRow->setValue(loadingText(Settings::instance().getString(
+                    settings::kPlayerLoadingStyle, "log")));
+                loadingRow->registerClickAction([loadingRow, loadingText](brls::View*) {
+                    const std::string current = Settings::instance().getString(
+                        settings::kPlayerLoadingStyle, "log");
+                    pickValue("播放加载显示", {"加载过程（调试）", "加载动画"},
+                              {"log", "animation"}, current,
+                              [loadingRow, loadingText](const std::string& value) {
+                                  Settings::instance().setString(settings::kPlayerLoadingStyle,
+                                                                 value);
+                                  Settings::instance().save();
+                                  loadingRow->setValue(loadingText(value));
+                              });
+                    return true;
+                });
+                list->addView(loadingRow);
             }
 
             auto addToggle = [list](const std::string& label, const std::string& hint,
@@ -1020,7 +1025,37 @@ private:
                 });
                 list->addView(row);
             };
-            addToggle("显示弹幕", "", settings::kDanmakuEnabled, true);
+
+            // Display switch (off by default) and the provider switches (all
+            // off by default; enable the sources you want to use).
+            addToggle("显示弹幕", "默认关闭；播放时也可用快捷轮盘切换", settings::kDanmakuEnabled, false);
+            addToggle("弹幕源 · 腾讯视频", "直连腾讯视频搜索与分段弹幕", settings::kDanmakuSourceTencent, false);
+            addToggle("弹幕源 · Bilibili", "WBI 搜索与弹幕 XML", settings::kDanmakuSourceBilibili, false);
+            addToggle("弹幕源 · 公共弹幕库", "danmu.zxz.ee 第三方聚合弹幕", settings::kDanmakuSourceZxz, false);
+            addToggle("弹幕源 · 弹弹play", "使用下方 AppId / AppSecret 官方接口", settings::kDanmakuSourceDanDan, false);
+            addToggle("弹幕源 · 弹弹play 兼容 API", "自定义地址或公共 danmu_api 节点", settings::kDanmakuSourceApi, false);
+
+            auto addText = [list](const std::string& label, const std::string& hint,
+                                  const char* key) {
+                auto* row = new SettingRow(label, hint, []() {});
+                const std::string value = Settings::instance().getString(key);
+                row->setValue(value.empty() ? "未设置" : value);
+                row->registerClickAction([row, key, label](brls::View*) {
+                    promptText(label, Settings::instance().getString(key),
+                               [row, key](const std::string& text) {
+                                   Settings::instance().setString(key, trim(text));
+                                   Settings::instance().save();
+                                   row->setValue(trim(text).empty() ? "未设置" : trim(text));
+                               });
+                    return true;
+                });
+                list->addView(row);
+            };
+            addText("弹弹play AppId", "官方开放平台应用 ID（弹弹play 源）", settings::kDanmakuDanDanAppId);
+            addText("弹弹play AppSecret", "官方开放平台密钥（弹弹play 源）", settings::kDanmakuDanDanAppSecret);
+            addText("弹弹play 兼容 API 地址", "如自建 danmu_api：http://IP:9321 或保留默认节点",
+                    settings::kDanmakuApiBase);
+
             addToggle("屏蔽顶部弹幕", "", settings::kDanmakuBlockTop, false);
             addToggle("屏蔽底部弹幕", "", settings::kDanmakuBlockBottom, false);
             addToggle("屏蔽滚动弹幕", "", settings::kDanmakuBlockScroll, false);
@@ -1197,11 +1232,30 @@ private:
                 return;
             }
             for (const auto& record : records) {
-                auto* row = new SettingRow(record.displayName(),
-                                           record.episodeName + " · " +
-                                               formatDateTime(record.watchedAt),
-                                           []() {});
+                const std::string sourceLabel =
+                    record.pluginName.empty() ? std::string("未知源") : record.pluginName;
+                auto* row = new SettingRow(
+                    record.displayName(),
+                    sourceLabel + " · " + record.episodeName + " · " +
+                        formatDateTime(record.watchedAt),
+                    []() {});
                 row->setValue(std::to_string(static_cast<int>(record.progress() * 100)) + "%");
+                row->registerClickAction([this, record](brls::View*) {
+                    BangumiItem item;
+                    item.id = record.bangumiId;
+                    item.name = record.name;
+                    item.nameCn = record.nameCn;
+                    item.imageUrl = record.imageUrl;
+                    DetailResume resume;
+                    resume.pluginName = record.pluginName;
+                    resume.sourceUrl = record.sourceUrl;
+                    resume.episodeUrl = record.episodeUrl;
+                    resume.roadName = record.roadName;
+                    resume.episodeName = record.episodeName;
+                    resume.episodeIndex = record.episodeIndex;
+                    openDetail(shell_, item, &resume);
+                    return true;
+                });
                 list->addView(row);
             }
             return;
@@ -1262,10 +1316,10 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.12\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.13\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
-                                       "番剧数据：Bangumi\n弹幕数据：弹弹 Play\n"
+                                       "番剧数据：Bangumi\n弹幕数据：腾讯视频 / Bilibili / 公共弹幕库 / 弹弹play\n"
                                        "规则仓库：KazumiRules（Predidit）"));
             list->addView(makeInfoCard("致谢与许可",
                                        "界面框架：borealis（Apache-2.0）\n"

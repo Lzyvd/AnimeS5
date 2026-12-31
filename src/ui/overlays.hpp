@@ -21,7 +21,8 @@ void openPlaybackTestOverlay(Shell* shell);
 void openPlayerOverlay(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                        const std::string& episodeUrl, const std::string& episodeName,
                        int episodeIndex, const std::vector<std::string>& roadEpisodes,
-                       const std::vector<std::string>& roadNames, const std::string& roadName);
+                       const std::vector<std::string>& roadNames, const std::string& roadName,
+                       const std::string& sourceUrl = "");
 
 /// The rule manager: the installed rules, import, update and the editor.
 void openRuleManagerOverlay(Shell* shell);

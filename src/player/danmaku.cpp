@@ -37,7 +37,7 @@ bool matchesText(const std::string& text, const std::string& pattern, bool caseS
 DanmakuSettings DanmakuSettings::fromSettings() {
     Settings& settings = Settings::instance();
     DanmakuSettings out;
-    out.enabled = settings.getBool(settings::kDanmakuEnabled, true);
+    out.enabled = settings.getBool(settings::kDanmakuEnabled, false);
     out.opacity = static_cast<float>(settings.getDouble(settings::kDanmakuOpacity, 1.0));
     out.fontSize = static_cast<float>(settings.getDouble(settings::kDanmakuFontSize, 28.0));
     // The stored speed is a multiplier of the default crossing time.
@@ -379,6 +379,25 @@ int jsonIntValue(const json& object, const char* key, int fallback = 0) {
     if (it->is_number_float()) return static_cast<int>(it->get<double>());
     if (it->is_string()) return parseInt(it->get<std::string>(), fallback);
     return fallback;
+}
+
+int parseHexColor(const std::string& value) {
+    std::string hex = replaceAll(value, "#", "");
+    hex = trim(hex);
+    if (hex.empty()) return -1;
+    char* end = nullptr;
+    const long parsed = std::strtol(hex.c_str(), &end, 16);
+    if (end == hex.c_str() || parsed < 0 || parsed > 0xFFFFFF) return -1;
+    return static_cast<int>(parsed);
+}
+
+std::string base64Encode(const unsigned char* data, size_t size) {
+    std::string out(((size + 2) / 3) * 4 + 1, '\0');
+    const int written = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(&out[0]), data,
+                                        static_cast<int>(size));
+    if (written <= 0) return "";
+    out.resize(static_cast<size_t>(written));
+    return out;
 }
 
 std::string normalizeTitle(const std::string& raw) {
@@ -1070,9 +1089,15 @@ ProviderResult fetchTencent(const std::string& titleCn, const std::string& title
     return result;
 }
 
-ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titleOriginal,
-                             int episode) {
-    ProviderResult result;
+struct BiliEpisodeRef {
+    int seasonId = 0;
+    int episodeId = 0;
+    int cid = 0;
+    bool ok() const { return cid > 0; }
+};
+
+bool resolveBilibiliEpisode(const std::string& titleCn, const std::string& titleOriginal,
+                            int episode, BiliEpisodeRef& out) {
     const std::vector<std::string> variants = searchVariants(titleCn, titleOriginal);
     BiliMatch best;
     for (const std::string& query : variants) {
@@ -1082,7 +1107,7 @@ ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titl
             if (best.score >= 100) break;
         }
     }
-    if (best.seasonId <= 0) return result;
+    if (best.seasonId <= 0) return false;
 
     // The search result carries the episode ids but not their cids; the
     // season endpoint adds cid (the danmaku file id) per episode.
@@ -1090,16 +1115,17 @@ ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titl
         fetchGet("https://api.bilibili.com/pgc/view/web/season?season_id=" +
                      std::to_string(best.seasonId),
                  "https://www.bilibili.com/bangumi/play/");
-    if (!seasonResponse.ok()) return result;
+    if (!seasonResponse.ok()) return false;
     json season;
     try {
         season = json::parse(seasonResponse.text);
     } catch (const std::exception&) {
-        return result;
+        return false;
     }
-    if (!season.contains("result") || !season["result"].is_object()) return result;
+    if (!season.contains("result") || !season["result"].is_object()) return false;
     const json& info = season["result"];
-    if (!info.contains("episodes") || !info["episodes"].is_array()) return result;
+    if (!info.contains("episodes") || !info["episodes"].is_array()) return false;
+
     struct BiliEpisode {
         int id = 0;
         int cid = 0;
@@ -1112,15 +1138,18 @@ ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titl
     for (const auto& ep : info["episodes"]) {
         if (!ep.is_object()) continue;
         BiliEpisode item;
-        item.id = ep.value("id", 0);
-        item.cid = ep.value("cid", 0);
+        item.id = jsonIntValue(ep, "id", 0);
+        item.cid = jsonIntValue(ep, "cid", 0);
         if (item.cid > 0) episodes.push_back(item);
     }
-    if (episodes.empty()) return result;
+    if (episodes.empty()) return false;
+
+    int chosenId = 0;
     int cid = 0;
     if (wantedId > 0) {
         for (const auto& ep : episodes) {
             if (ep.id == wantedId) {
+                chosenId = ep.id;
                 cid = ep.cid;
                 break;
             }
@@ -1135,13 +1164,281 @@ ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titl
                                                    std::to_string(episodes.size()) +
                                                    " episodes, requested " +
                                                    std::to_string(episode));
-            return result;
+            return false;
         }
+        chosenId = episodes[static_cast<size_t>(index)].id;
         cid = episodes[static_cast<size_t>(index)].cid;
     }
-    result.entries = bilibiliDanmaku(cid);
+    out.seasonId = best.seasonId;
+    out.episodeId = chosenId;
+    out.cid = cid;
+    return true;
+}
+
+ProviderResult fetchBilibili(const std::string& titleCn, const std::string& titleOriginal,
+                             int episode) {
+    ProviderResult result;
+    BiliEpisodeRef ref;
+    if (!resolveBilibiliEpisode(titleCn, titleOriginal, episode, ref)) return result;
+    result.entries = bilibiliDanmaku(ref.cid);
     if (!result.entries.empty()) result.source = "Bilibili";
     return result;
+}
+
+// ------------------------------------------------------- 公共弹幕库 zxz ---
+
+ProviderResult fetchZxz(const std::string& titleCn, const std::string& titleOriginal,
+                        int episode) {
+    ProviderResult result;
+    std::string pageUrl;
+    BiliEpisodeRef bili;
+    if (resolveBilibiliEpisode(titleCn, titleOriginal, episode, bili) && bili.episodeId > 0) {
+        pageUrl = "https://www.bilibili.com/bangumi/play/ep" + std::to_string(bili.episodeId);
+    } else {
+        // Fall back to a Tencent Video episode URL; the public library accepts
+        // platform links as its id parameter.
+        const std::vector<std::string> variants = searchVariants(titleCn, titleOriginal);
+        TencentMatch best;
+        for (const std::string& query : variants) {
+            TencentMatch candidate;
+            if (tencentSearchBest(query, candidate)) {
+                if (candidate.score > best.score) best = candidate;
+                if (best.score >= 60) break;
+            }
+        }
+        if (!best.cid.empty()) {
+            std::vector<std::string> vids;
+            std::vector<std::string> titles;
+            if (tencentEpisodes(best.cid, vids, titles) && episode >= 1 &&
+                episode <= static_cast<int>(vids.size())) {
+                pageUrl = "https://v.qq.com/x/cover/" + best.cid + "/" +
+                          vids[static_cast<size_t>(episode - 1)] + ".html";
+            }
+        }
+    }
+    if (pageUrl.empty()) {
+        Logger::instance().info("danmaku", "zxz: no platform episode matched");
+        return result;
+    }
+    const std::string url =
+        "https://danmu.zxz.ee/?type=json&id=" + urlEncode(pageUrl);
+    const HttpResponse response = fetchGet(url, "https://danmu.zxz.ee/", "", 15000);
+    if (!response.ok()) {
+        Logger::instance().warn("danmaku", "zxz request failed: " + response.errorSummary());
+        return result;
+    }
+    json document;
+    try {
+        document = json::parse(response.text);
+    } catch (const std::exception&) {
+        return result;
+    }
+    if (!document.is_object() || !document.contains("danmuku") ||
+        !document["danmuku"].is_array()) {
+        return result;
+    }
+    for (const auto& row : document["danmuku"]) {
+        if (!row.is_array() || row.size() < 4) continue;
+        DanmakuEntry entry;
+        if (row[0].is_number()) entry.time = row[0].get<double>();
+        else if (row[0].is_string()) entry.time = parseDouble(row[0].get<std::string>(), 0.0);
+        else continue;
+        const int mode = row[1].is_number_integer() ? row[1].get<int>()
+                                                    : (row[1].is_string()
+                                                           ? parseInt(row[1].get<std::string>(), 1)
+                                                           : 1);
+        entry.type = (mode == 4) ? 4 : (mode == 5 ? 5 : 1);
+        if (row[2].is_string()) {
+            const int color = parseHexColor(row[2].get<std::string>());
+            entry.color = color >= 0 ? color : 0xFFFFFF;
+        }
+        if (!row[3].is_string()) continue;
+        entry.message = row[3].get<std::string>();
+        // The service prepends a welcome line the first time an id is fetched.
+        if (contains(entry.message, "弹幕礼仪")) continue;
+        if (entry.message.empty()) continue;
+        entry.source = "[公共弹幕库]";
+        result.entries.push_back(std::move(entry));
+    }
+    if (!result.entries.empty()) result.source = "公共弹幕库";
+    Logger::instance().info("danmaku", "zxz page=" + pageUrl + " entries=" +
+                                           std::to_string(result.entries.size()));
+    return result;
+}
+
+// ---------------------------------------- DanDanPlay / 兼容 danmu_api 服务 ---
+
+std::string trimApiBase(std::string base) {
+    base = trim(base);
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    const std::string suffix = "/api/v2";
+    if (base.size() > suffix.size() &&
+        base.compare(base.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        base.resize(base.size() - suffix.size());
+    }
+    return base;
+}
+
+HttpResponse fetchWithHeaders(const std::string& url,
+                              const std::map<std::string, std::string>& extraHeaders,
+                              int timeoutMs = 12000) {
+    HttpRequest request;
+    request.url = url;
+    request.timeoutMs = timeoutMs;
+    request.connectTimeoutMs = 6000;
+    request.headers["user-agent"] = kBrowserUA;
+    request.headers["accept"] = "application/json";
+    for (const auto& entry : extraHeaders) request.headers[entry.first] = entry.second;
+    return HttpClient::instance().send(request);
+}
+
+std::map<std::string, std::string> dandanSignedHeaders(const std::string& base,
+                                                       const std::string& path,
+                                                       const std::string& appId,
+                                                       const std::string& secret) {
+    const long long timestamp = static_cast<long long>(std::time(nullptr));
+    const std::string payload =
+        appId + std::to_string(timestamp) + path + secret;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    EVP_Digest(payload.data(), payload.size(), digest, &length, EVP_sha256(), nullptr);
+    std::map<std::string, std::string> headers;
+    headers["X-Auth"] = "1";
+    headers["X-AppId"] = appId;
+    headers["X-Timestamp"] = std::to_string(timestamp);
+    headers["X-Signature"] = base64Encode(digest, length);
+    (void)base;
+    return headers;
+}
+
+ProviderResult fetchDandanLike(const std::string& rawBase, const std::string& titleCn,
+                               const std::string& titleOriginal, int episode,
+                               const std::string& appId, const std::string& appSecret,
+                               bool signedMode, const std::string& sourceTag) {
+    ProviderResult result;
+    const std::string base = trimApiBase(rawBase);
+    if (base.empty()) return result;
+    auto headersFor = [&](const std::string& path) {
+        if (signedMode) return dandanSignedHeaders(base, path, appId, appSecret);
+        return std::map<std::string, std::string>{};
+    };
+
+    const std::vector<std::string> variants = searchVariants(titleCn, titleOriginal);
+    for (const std::string& query : variants) {
+        const std::string searchPath = "/api/v2/search/episodes";
+        const std::string url =
+            base + searchPath + "?anime=" + urlEncode(query);
+        const HttpResponse search =
+            fetchWithHeaders(url, headersFor(searchPath), 10000);
+        if (!search.ok()) continue;
+        json document;
+        try {
+            document = json::parse(search.text);
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (!document.is_object()) continue;
+        auto animes = document.find("animes");
+        if (animes == document.end() || !animes->is_array()) continue;
+
+        struct AnimeRef {
+            int animeId = 0;
+            int episodeId = 0;
+            int score = -10000;
+        };
+        AnimeRef best;
+        for (const auto& anime : *animes) {
+            if (!anime.is_object()) continue;
+            const std::string title = jsonText(anime, "animeTitle");
+            if (title.empty()) continue;
+            int score = titleScore(title, query);
+            if (score < -500) continue;
+            auto eps = anime.find("episodes");
+            if (eps == anime.end() || !eps->is_array()) continue;
+            int episodeId = 0;
+            const auto& list = *eps;
+            for (size_t i = 0; i < list.size(); ++i) {
+                if (!list[i].is_object()) continue;
+                const int number = jsonIntValue(list[i], "episodeNumber", 0);
+                if (number == episode) {
+                    episodeId = jsonIntValue(list[i], "episodeId", 0);
+                    break;
+                }
+            }
+            if (episodeId == 0 && episode >= 1 && episode <= static_cast<int>(list.size())) {
+                episodeId = jsonIntValue(list[static_cast<size_t>(episode - 1)], "episodeId", 0);
+            }
+            if (episodeId <= 0) continue;
+            if (score > best.score) {
+                best.animeId = jsonIntValue(anime, "animeId", 0);
+                best.episodeId = episodeId;
+                best.score = score;
+            }
+        }
+        if (best.episodeId <= 0) continue;
+        const std::string commentPath = "/api/v2/comment/" + std::to_string(best.episodeId);
+        const int conversion = Settings::instance().getInt(settings::kDanmakuChConvert, 0);
+        const std::string commentUrl = base + commentPath + "?withRelated=true&chConvert=" +
+                                       std::to_string(conversion);
+        const HttpResponse comment =
+            fetchWithHeaders(commentUrl, headersFor(commentPath), 15000);
+        if (!comment.ok()) continue;
+        json payload;
+        try {
+            payload = json::parse(comment.text);
+        } catch (const std::exception&) {
+            continue;
+        }
+        auto comments = payload.is_object() ? payload.find("comments") : payload.end();
+        if (comments == payload.end() || !comments->is_array()) continue;
+        for (const auto& item : *comments) {
+            DanmakuEntry entry = DanmakuEntry::fromJson(item);
+            if (entry.message.empty()) continue;
+            entry.source = "[" + sourceTag + "]";
+            result.entries.push_back(std::move(entry));
+        }
+        if (!result.entries.empty()) {
+            result.source = sourceTag;
+            break;
+        }
+    }
+    Logger::instance().info("danmaku", sourceTag + " base=" + base + " entries=" +
+                                           std::to_string(result.entries.size()));
+    return result;
+}
+
+ProviderResult fetchDanDan(const std::string& titleCn, const std::string& titleOriginal,
+                           int episode) {
+    const std::string appId =
+        trim(Settings::instance().getString(settings::kDanmakuDanDanAppId));
+    const std::string secret =
+        trim(Settings::instance().getString(settings::kDanmakuDanDanAppSecret));
+    if (appId.empty() || secret.empty()) {
+        Logger::instance().info("danmaku", "dandanplay: AppId/AppSecret not configured");
+        return ProviderResult{};
+    }
+    return fetchDandanLike("https://api.dandanplay.net", titleCn, titleOriginal, episode,
+                           appId, secret, true, "弹弹play");
+}
+
+ProviderResult fetchDanmuApi(const std::string& titleCn, const std::string& titleOriginal,
+                             int episode) {
+    const std::string custom =
+        trimApiBase(Settings::instance().getString(settings::kDanmakuApiBase));
+    if (!custom.empty()) {
+        return fetchDandanLike(custom, titleCn, titleOriginal, episode, "", "", false,
+                               "弹弹API");
+    }
+    static const char* kPublicNodes[] = {
+        "https://danmu.api.tangbai.cc",
+        "https://logvardanmu.konfan.cn/87654321",
+    };
+    for (const char* node : kPublicNodes) {
+        ProviderResult result =
+            fetchDandanLike(node, titleCn, titleOriginal, episode, "", "", false, "弹弹API");
+        if (!result.entries.empty()) return result;
+    }
+    return ProviderResult{};
 }
 
 }  // namespace
@@ -1165,12 +1462,44 @@ DanmakuRepository& DanmakuRepository::instance() {
     return repository;
 }
 
+bool anyDanmakuSourceEnabled() {
+    Settings& settings = Settings::instance();
+    return settings.getBool(settings::kDanmakuSourceTencent, false) ||
+           settings.getBool(settings::kDanmakuSourceBilibili, false) ||
+           settings.getBool(settings::kDanmakuSourceZxz, false) ||
+           settings.getBool(settings::kDanmakuSourceDanDan, false) ||
+           settings.getBool(settings::kDanmakuSourceApi, false);
+}
+
 std::vector<DanmakuEntry> DanmakuRepository::forBangumiEpisode(int bangumiId, int episode,
                                                                const std::string& titleCn,
                                                                const std::string& titleOriginal,
                                                                std::string* sourceOut) {
-    const std::string key = (bangumiId > 0 ? std::to_string(bangumiId) : titleCn + "|" + titleOriginal) +
-                            "#" + std::to_string(episode);
+    Settings& settings = Settings::instance();
+    const bool srcTencent = settings.getBool(settings::kDanmakuSourceTencent, false);
+    const bool srcBilibili = settings.getBool(settings::kDanmakuSourceBilibili, false);
+    const bool srcZxz = settings.getBool(settings::kDanmakuSourceZxz, false);
+    const bool srcDanDan = settings.getBool(settings::kDanmakuSourceDanDan, false);
+    const bool srcApi = settings.getBool(settings::kDanmakuSourceApi, false);
+    const std::string apiBase = settings.getString(settings::kDanmakuApiBase, "");
+    const std::string danDanId = settings.getString(settings::kDanmakuDanDanAppId, "");
+
+    std::string mask;
+    if (srcTencent) mask += "t";
+    if (srcBilibili) mask += "b";
+    if (srcZxz) mask += "z";
+    if (srcDanDan) mask += "d";
+    if (srcApi) mask += "a";
+    const std::string key =
+        (bangumiId > 0 ? std::to_string(bangumiId) : titleCn + "|" + titleOriginal) + "#" +
+        std::to_string(episode) + "|" + mask + "|" + apiBase + "|" + (srcDanDan ? danDanId : "");
+
+    if (mask.empty()) {
+        Logger::instance().info("danmaku", "no danmaku source enabled");
+        if (sourceOut != nullptr) sourceOut->clear();
+        return {};
+    }
+
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         auto it = impl_->resolved.find(key);
@@ -1184,64 +1513,37 @@ std::vector<DanmakuEntry> DanmakuRepository::forBangumiEpisode(int bangumiId, in
     }
 
     ProviderResult result;
-    // Public sources first: DanDanPlay currently requires an AppId signature
-    // that a distributed client cannot ship, while Tencent Video and Bilibili
-    // serve their danmaku without authentication.
-    if (!trim(titleCn).empty() || !trim(titleOriginal).empty()) {
+    const bool hasTitle = !trim(titleCn).empty() || !trim(titleOriginal).empty();
+    auto tryProvider = [&](const char* name, const std::function<ProviderResult()>& fn) {
+        if (!result.entries.empty()) return;
         try {
-            result = fetchTencent(titleCn, titleOriginal, episode);
+            ProviderResult candidate = fn();
+            if (!candidate.entries.empty()) {
+                result = std::move(candidate);
+            } else {
+                Logger::instance().info("danmaku", std::string(name) + ": no entries");
+            }
         } catch (const std::exception& error) {
-            Logger::instance().warn("danmaku", std::string("tencent exception: ") + error.what());
-            result = ProviderResult{};
+            Logger::instance().warn("danmaku", std::string(name) + " exception: " + error.what());
         } catch (...) {
-            result = ProviderResult{};
+            Logger::instance().warn("danmaku", std::string(name) + " exception");
         }
-        if (result.entries.empty()) {
-            try {
-                result = fetchBilibili(titleCn, titleOriginal, episode);
-            } catch (const std::exception& error) {
-                Logger::instance().warn("danmaku", std::string("bilibili exception: ") + error.what());
-                result = ProviderResult{};
-            } catch (...) {
-                result = ProviderResult{};
-            }
-        }
-    }
+    };
 
-    // Legacy DanDanPlay path, kept as a last resort when a match id is cached.
-    if (result.entries.empty() && bangumiId > 0) {
-      try {
-        int danDanId = 0;
-        {
-            std::lock_guard<std::mutex> lock(impl_->mutex);
-            auto it = impl_->bangumiMatches.find(bangumiId);
-            if (it != impl_->bangumiMatches.end()) danDanId = it->second;
-        }
-        if (danDanId == 0) {
-            danDanId = DanmakuApi::instance().bangumiIdForBgm(bangumiId);
-            if (danDanId > 0) {
-                std::lock_guard<std::mutex> lock(impl_->mutex);
-                impl_->bangumiMatches[bangumiId] = danDanId;
-            }
-        }
-        if (danDanId > 0) {
-            const DanmakuBangumi bangumi = DanmakuApi::instance().bangumi(danDanId);
-            for (const auto& candidate : bangumi.episodes) {
-                if (candidate.episodeNumber == episode) {
-                    result.entries = forEpisodeId(candidate.episodeId);
-                    if (!result.entries.empty()) result.source = "弹弹play";
-                    break;
-                }
-            }
-            if (result.entries.empty()) {
-                result.entries = DanmakuApi::instance().byAutoMatch(danDanId, episode);
-                if (!result.entries.empty()) result.source = "弹弹play";
-            }
-        }
-      } catch (const std::exception& error) {
-          Logger::instance().warn("danmaku", std::string("dandanplay fallback failed: ") + error.what());
-      } catch (...) {
-      }
+    if (hasTitle && srcTencent) {
+        tryProvider("tencent", [&]() { return fetchTencent(titleCn, titleOriginal, episode); });
+    }
+    if (hasTitle && srcBilibili) {
+        tryProvider("bilibili", [&]() { return fetchBilibili(titleCn, titleOriginal, episode); });
+    }
+    if (hasTitle && srcZxz) {
+        tryProvider("zxz", [&]() { return fetchZxz(titleCn, titleOriginal, episode); });
+    }
+    if (srcDanDan) {
+        tryProvider("dandanplay", [&]() { return fetchDanDan(titleCn, titleOriginal, episode); });
+    }
+    if (srcApi) {
+        tryProvider("danmuapi", [&]() { return fetchDanmuApi(titleCn, titleOriginal, episode); });
     }
 
     Logger::instance().info("danmaku", "episode " + std::to_string(episode) + " result=" +

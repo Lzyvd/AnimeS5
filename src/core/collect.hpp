@@ -104,6 +104,9 @@ struct HistoryRecord {
     int episodeIndex = 0;
     /// The source that was playing, so "continue watching" can resume it.
     std::string pluginName;
+    /// The source's anime page URL (search result) so a history entry can
+    /// restore the same source and episode list in the detail page.
+    std::string sourceUrl;
     std::string episodeUrl;
     std::string roadName;
     double position = 0.0;  ///< seconds

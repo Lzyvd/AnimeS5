@@ -376,6 +376,7 @@ HistoryRecord HistoryRecord::fromJson(const json& value) {
     record.episodeName = jsonString(value, "episodeName");
     record.episodeIndex = jsonInt(value, "episodeIndex");
     record.pluginName = jsonString(value, "pluginName");
+    record.sourceUrl = jsonString(value, "sourceUrl");
     record.episodeUrl = jsonString(value, "episodeUrl");
     record.roadName = jsonString(value, "roadName");
     record.position = jsonDouble(value, "position");
@@ -393,6 +394,7 @@ json HistoryRecord::toJson() const {
     out["episodeName"] = episodeName;
     out["episodeIndex"] = episodeIndex;
     out["pluginName"] = pluginName;
+    out["sourceUrl"] = sourceUrl;
     out["episodeUrl"] = episodeUrl;
     out["roadName"] = roadName;
     out["position"] = position;
@@ -473,10 +475,12 @@ void HistoryStore::record(const HistoryRecord& record) {
     if (record.bangumiId <= 0) return;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        // One record per title: continuing an episode replaces the old entry.
+        // One record per title *and source*: the same anime watched through a
+        // different rule source keeps its own progress entry.
         impl_->records.erase(std::remove_if(impl_->records.begin(), impl_->records.end(),
                                             [&record](const HistoryRecord& existing) {
-                                                return existing.bangumiId == record.bangumiId;
+                                                return existing.bangumiId == record.bangumiId &&
+                                                       existing.pluginName == record.pluginName;
                                             }),
                              impl_->records.end());
         impl_->records.push_back(record);

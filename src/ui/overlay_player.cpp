@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,7 @@
 #include "../core/store.hpp"
 #include "../core/util.hpp"
 #include "../player/danmaku.hpp"
+#include "../player/local_http_server.hpp"
 #include "../player/media_resolver.hpp"
 #include "../player/mpv_player.hpp"
 #include "../player/super_res.hpp"
@@ -582,7 +584,8 @@ public:
     PlayerOverlay(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                   const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                   const std::vector<std::string>& roadEpisodes,
-                  const std::vector<std::string>& roadNames, const std::string& roadName)
+                  const std::vector<std::string>& roadNames, const std::string& roadName,
+                  const std::string& sourceUrl = "")
         : Overlay(item.displayName()),
           shell_(shell),
           item_(item),
@@ -592,7 +595,8 @@ public:
           episodeIndex_(episodeIndex),
           roadEpisodes_(roadEpisodes),
           roadNames_(roadNames),
-          roadName_(roadName) {
+          roadName_(roadName),
+          sourceUrl_(sourceUrl) {
         auto* content = this->content();
         useLogStyle_ = Settings::instance().getString(settings::kPlayerLoadingStyle, "log") != "animation";
 
@@ -867,6 +871,7 @@ private:
     std::vector<std::string> roadEpisodes_;
     std::vector<std::string> roadNames_;
     std::string roadName_;
+    std::string sourceUrl_;
 
     brls::Box* videoArea = nullptr;
     VideoView* videoView = nullptr;
@@ -1178,9 +1183,14 @@ private:
                 danmaku_->setEntries(entries);
                 if (!entries.empty()) {
                     logLine("弹幕已加载: " + std::to_string(entries.size()) + " 条（" + source + "）");
+                    const bool shown =
+                        danmaku_ && danmaku_->settings().enabled;
                     osd_->showToast("弹幕已加载 " + std::to_string(entries.size()) + " 条（" +
-                                        source + "）",
-                                    1800);
+                                        source + "）" + (shown ? "" : " · 显示已关闭"),
+                                    2000);
+                } else if (!anyDanmakuSourceEnabled()) {
+                    logLine("未启用任何弹幕源");
+                    osd_->showToast("未启用弹幕源，请在弹幕设置中开启", 2200);
                 } else {
                     logLine("未找到该集的弹幕");
                     osd_->showToast("未找到该集的弹幕", 1800);
@@ -1488,6 +1498,7 @@ private:
         record.episodeName = episodeName_;
         record.episodeIndex = episodeIndex_;
         record.pluginName = pluginName_;
+        record.sourceUrl = sourceUrl_;
         record.episodeUrl = episodeUrl_;
         record.roadName = roadName_;
         record.position = position;
@@ -1669,23 +1680,37 @@ void openPlaybackTestOverlay(Shell* shell) {
         }
         if (!bytes.empty()) break;
     }
+    // Serve the bundled clip over loopback http so mpv takes the same
+    // streaming path as a network episode; handing it a file from the title
+    // sandbox crashed inside mpv's demuxer on the console.
+    static std::shared_ptr<LocalHttpServer> testServer;
     std::string videoPath;
     if (!bytes.empty()) {
-        videoPath = paths::cacheDirectory() + "/playtest.mp4";
-        if (fsutil::fileSize(videoPath) != bytes.size()) {
-            fsutil::ensureDirectory(paths::cacheDirectory());
-            if (!fsutil::writeFileAtomic(videoPath, bytes)) videoPath.clear();
+        testServer = std::make_shared<LocalHttpServer>();
+        if (!testServer->start(bytes, "/playtest.mp4")) {
+            testServer.reset();
         }
     }
-    if (videoPath.empty()) {
-        for (const auto& candidate : candidates) {
-            if (fsutil::exists(candidate)) {
-                videoPath = candidate;
-                break;
+    if (testServer) {
+        videoPath = testServer->url();
+    } else {
+        if (!bytes.empty()) {
+            videoPath = paths::cacheDirectory() + "/playtest.mp4";
+            if (fsutil::fileSize(videoPath) != bytes.size()) {
+                fsutil::ensureDirectory(paths::cacheDirectory());
+                if (!fsutil::writeFileAtomic(videoPath, bytes)) videoPath.clear();
             }
         }
+        if (videoPath.empty()) {
+            for (const auto& candidate : candidates) {
+                if (fsutil::exists(candidate)) {
+                    videoPath = candidate;
+                    break;
+                }
+            }
+        }
+        if (videoPath.empty()) videoPath = candidates.front();
     }
-    if (videoPath.empty()) videoPath = candidates.front();
     Logger::instance().info("player", "playback test: " + videoPath + " (" +
                                          std::to_string(bytes.size()) + " bytes)");
     BangumiItem item;
@@ -1699,10 +1724,11 @@ void openPlaybackTestOverlay(Shell* shell) {
 void openPlayerOverlay(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                        const std::string& episodeUrl, const std::string& episodeName,
                        int episodeIndex, const std::vector<std::string>& roadEpisodes,
-                       const std::vector<std::string>& roadNames, const std::string& roadName) {
+                       const std::vector<std::string>& roadNames, const std::string& roadName,
+                       const std::string& sourceUrl) {
     if (shell == nullptr) return;
     auto* overlay = new PlayerOverlay(shell, item, pluginName, episodeUrl, episodeName,
-                                      episodeIndex, roadEpisodes, roadNames, roadName);
+                                      episodeIndex, roadEpisodes, roadNames, roadName, sourceUrl);
     shell->pushOverlay(overlay);
     overlay->begin();
 }

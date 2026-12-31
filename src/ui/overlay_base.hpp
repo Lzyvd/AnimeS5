@@ -46,6 +46,16 @@ private:
     std::function<void()> onClose;
 };
 
+/// A column of rows whose vertical navigation keeps the current column by
+/// geometry. Up/Down from a card or an episode moves to the control closest to
+/// the same horizontal position in the neighbouring row instead of snapping
+/// to the first item.
+class GridBox : public brls::Box {
+public:
+    GridBox();
+    brls::View* getNextFocus(brls::FocusDirection direction, brls::View* currentView) override;
+};
+
 /// A labelled settings row with a value on the right.
 class SettingRow : public brls::Box {
 public:

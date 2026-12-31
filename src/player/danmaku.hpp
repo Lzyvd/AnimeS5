@@ -92,8 +92,10 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// Loads and caches danmaku per episode, and remembers which DanDanPlay
-/// episode a Bangumi episode was matched to.
+/// True when the user has enabled at least one danmaku source in settings.
+bool anyDanmakuSourceEnabled();
+
+/// Loads and caches danmaku per episode from the enabled providers.
 class DanmakuRepository {
 public:
     static DanmakuRepository& instance();

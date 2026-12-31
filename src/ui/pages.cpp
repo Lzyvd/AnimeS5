@@ -30,9 +30,9 @@ namespace {
 NVGcolor nvg(const Color& color) { return nvgRGBAf(color.r, color.g, color.b, color.a); }
 
 /// A grid that lays cards out in rows, which is what a console page needs.
-class CardGrid : public brls::Box {
+class CardGrid : public GridBox {
 public:
-    CardGrid() : brls::Box(brls::Axis::COLUMN) {
+    CardGrid() : GridBox() {
         this->setWidthPercentage(100);
     }
 
@@ -112,7 +112,7 @@ brls::View* buildItemsView(const std::vector<BangumiItem>& items,
         const float dividerGap = 8.0f;  // each side
         const float totalDivider = static_cast<float>(perRow - 1) * (dividerW + 2.0f * dividerGap);
         const float cellW = (contentW - totalDivider) / static_cast<float>(perRow);
-        auto* list = new brls::Box(brls::Axis::COLUMN);
+        auto* list = new GridBox();
         list->setWidthPercentage(100);
         for (size_t start = 0; start < items.size(); start += static_cast<size_t>(perRow)) {
             auto* row = new brls::Box(brls::Axis::ROW);
@@ -1053,7 +1053,9 @@ public:
              [this]() { openRuleManager(shell_); }},
             {"播放设置", "解码、倍速、超分辨率",
              [this]() { openSettingsPage(shell_, "player"); }},
-            {"弹幕设置", "显示、屏蔽与转换",
+            {"快捷轮盘", "全屏 L2 轮盘动作与跳过时长",
+             [this]() { openSettingsPage(shell_, "wheel"); }},
+            {"弹幕设置", "弹幕源开关、显示与屏蔽",
              [this]() { openSettingsPage(shell_, "danmaku"); }},
             {"网络与代理", "访问加速、镜像与代理",
              [this]() { openSettingsPage(shell_, "network"); }},

@@ -20,14 +20,27 @@ brls::View* createTimelinePage(Shell* shell);
 brls::View* createCollectPage(Shell* shell);
 brls::View* createMinePage(Shell* shell);
 
-/// Opens the detail page for a subject, pushed over the shell.
-void openDetail(Shell* shell, const BangumiItem& item);
+/// What to restore when the detail page is opened from a watch history row:
+/// the same rule source, source page and episode.
+struct DetailResume {
+    std::string pluginName;
+    std::string sourceUrl;
+    std::string episodeUrl;
+    std::string roadName;
+    std::string episodeName;
+    int episodeIndex = 0;
+};
+
+/// Opens the detail page for a subject, pushed over the shell. When `resume`
+/// is given the same source and episode are loaded and focused.
+void openDetail(Shell* shell, const BangumiItem& item, const DetailResume* resume = nullptr);
 
 /// Opens the player for one episode of a subject.
 void openPlayer(Shell* shell, const BangumiItem& item, const std::string& pluginName,
                 const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                 const std::vector<std::string>& roadEpisodes,
-                const std::vector<std::string>& roadNames, const std::string& roadName);
+                const std::vector<std::string>& roadNames, const std::string& roadName,
+                const std::string& sourceUrl = "");
 
 /// Opens the rule manager.
 void openRuleManager(Shell* shell);

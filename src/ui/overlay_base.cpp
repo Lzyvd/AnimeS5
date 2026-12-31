@@ -38,7 +38,70 @@ brls::View* firstFocusable(brls::View* view) {
     return nullptr;
 }
 
+bool containsView(brls::View* root, brls::View* target) {
+    for (brls::View* view = target; view != nullptr; view = view->getParent()) {
+        if (view == root) return true;
+    }
+    return false;
+}
+
+void collectGridFocusables(brls::View* view, std::vector<brls::View*>& out) {
+    if (view == nullptr || view->getVisibility() != brls::Visibility::VISIBLE) return;
+    if (auto* box = dynamic_cast<brls::Box*>(view)) {
+        for (auto* child : box->getChildren()) collectGridFocusables(child, out);
+    }
+    if (view->isFocusable()) out.push_back(view);
+}
+
 }  // namespace
+
+GridBox::GridBox() : brls::Box(brls::Axis::COLUMN) {}
+
+brls::View* GridBox::getNextFocus(brls::FocusDirection direction, brls::View* currentView) {
+    if (direction != brls::FocusDirection::UP && direction != brls::FocusDirection::DOWN) {
+        return brls::Box::getNextFocus(direction, currentView);
+    }
+    brls::View* focus = brls::Application::getCurrentFocus();
+    if (focus == nullptr || !containsView(this, focus)) focus = currentView;
+    if (focus == nullptr || !containsView(this, focus)) {
+        return brls::Box::getNextFocus(direction, currentView);
+    }
+
+    const auto& children = this->getChildren();
+    int rowIndex = -1;
+    for (size_t i = 0; i < children.size(); ++i) {
+        if (containsView(children[i], focus)) {
+            rowIndex = static_cast<int>(i);
+            break;
+        }
+    }
+    if (rowIndex < 0) return brls::Box::getNextFocus(direction, currentView);
+
+    const brls::Rect focusFrame = focus->getFrame();
+    const float focusX = focusFrame.getMidX();
+    const int step = direction == brls::FocusDirection::UP ? -1 : 1;
+    for (int i = rowIndex + step; i >= 0 && i < static_cast<int>(children.size()); i += step) {
+        brls::View* row = children[static_cast<size_t>(i)];
+        if (row == nullptr || row->getVisibility() != brls::Visibility::VISIBLE) continue;
+        std::vector<brls::View*> cells;
+        collectGridFocusables(row, cells);
+        if (cells.empty()) continue;
+        brls::View* best = nullptr;
+        float bestDistance = 1.0e30f;
+        for (auto* cell : cells) {
+            const brls::Rect frame = cell->getFrame();
+            const float dx = std::fabs(frame.getMidX() - focusX);
+            // When no control shares the column exactly, prefer the nearest
+            // horizontal neighbour instead of the first one in the row.
+            if (dx < bestDistance) {
+                bestDistance = dx;
+                best = cell;
+            }
+        }
+        if (best != nullptr) return best;
+    }
+    return brls::Box::getNextFocus(direction, currentView);
+}
 
 Overlay::Overlay(const std::string& titleText) : brls::Box(brls::Axis::COLUMN) {
     this->setWidthPercentage(100);

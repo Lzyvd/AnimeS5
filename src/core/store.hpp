@@ -54,6 +54,16 @@ constexpr const char* kDanmakuBlockBottom = "danmaku_block_bottom";
 constexpr const char* kDanmakuBlockScroll = "danmaku_block_scroll";
 constexpr const char* kDanmakuBlockColor = "danmaku_block_color";
 constexpr const char* kDanmakuBlockSelf = "danmaku_block_self";
+// Danmaku providers are opt-in: everything is off until the user enables a
+// source in the danmaku settings page.
+constexpr const char* kDanmakuSourceTencent = "danmaku_source_tencent";
+constexpr const char* kDanmakuSourceBilibili = "danmaku_source_bilibili";
+constexpr const char* kDanmakuSourceZxz = "danmaku_source_zxz";
+constexpr const char* kDanmakuSourceDanDan = "danmaku_source_dandan";
+constexpr const char* kDanmakuSourceApi = "danmaku_source_api";
+constexpr const char* kDanmakuDanDanAppId = "danmaku_dandan_app_id";
+constexpr const char* kDanmakuDanDanAppSecret = "danmaku_dandan_app_secret";
+constexpr const char* kDanmakuApiBase = "danmaku_api_base";
 
 constexpr const char* kPlayerHardwareDecode = "player_hardware_decode";
 constexpr const char* kPlayerSpeed = "player_speed";
