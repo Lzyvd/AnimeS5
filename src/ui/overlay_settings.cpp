@@ -1317,7 +1317,7 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.14\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.15\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：腾讯视频 / Bilibili / 公共弹幕库 / 弹弹play\n"

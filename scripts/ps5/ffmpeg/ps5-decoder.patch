@@ -21,7 +21,7 @@
  extern const FFCodec ff_av1_mediacodec_encoder;
 --- a/libavcodec/ps5.c
 +++ b/libavcodec/ps5.c
-@@ -0,0 +1,1914 @@
+@@ -0,0 +1,2030 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -361,9 +361,16 @@
 +        if (len > g_cpuBlockLen) {
 +            // Room for 4K HEVC's 76 MiB, so the block rarely has to grow.
 +            size_t want = len > ((size_t)96 << 20) ? len : ((size_t)96 << 20);
-+            void* addr   = NULL;
++            want        = round16k(want);
++            void* addr  = NULL;
 +            // The decoder finds its workspace by name, so it has to be a
-+            // named piece of memory.
++            // named piece of memory. Give the old block back first: it is
++            // not in use (g_cpuBlockBusy is clear).
++            if (g_cpuBlock) {
++                sceKernelMunmap(g_cpuBlock, g_cpuBlockLen);
++                g_cpuBlock     = NULL;
++                g_cpuBlockLen  = 0;
++            }
 +            if (sceKernelMapNamedFlexibleMemory(&addr, want, PROT_CPU_RW, 0, "ffmpeg-vdec") == 0) {
 +                g_cpuBlock     = addr;
 +                g_cpuBlockLen  = want;
@@ -446,6 +453,7 @@
 +}
 +
 +#define MAX_PENDING 64
++#define VDEC_MAX_UNITS 512
 +
 +typedef struct PendingPicture {
 +    int64_t      pts;
@@ -489,6 +497,11 @@
 +    // The slots the chip still holds a picture in: handing one of those out
 +    // again is refused.
 +    bool     held[32];
++    // Scratch space for cleanAccessUnit(): kept in the context instead of on
++    // the stack so decoding does not need a 6 KiB stack frame.
++    int      cleanStart[VDEC_MAX_UNITS];
++    int      cleanUnit[VDEC_MAX_UNITS];
++    int      cleanEnd[VDEC_MAX_UNITS];
 +    Mem      frames;
 +    Mem      cpu;
 +    Mem      gpu;
@@ -554,19 +567,20 @@
 +/// The slot a picture came out of, when it is one of ours.
 +static int frameSlotOf(Ps5Context* ps5, const void* buffer)
 +{
-+    if (!ps5->frames.addr || !buffer)
++    if (!ps5->frames.addr || !buffer || ps5->frameSize == 0)
 +        return -1;
 +    const uint8_t* base = (const uint8_t*)ps5->frames.addr;
-+    if ((const uint8_t*)buffer < base)
++    const uint8_t* ptr  = (const uint8_t*)buffer;
++    if (ptr < base)
 +        return -1;
-+    size_t offset = (size_t)((const uint8_t*)buffer - base);
-+    if (offset % ps5->frameSize)
++    const size_t offset = (size_t)(ptr - base);
++    if (offset >= ps5->frameSize * ps5->frameCount)
 +        return -1;
-+    size_t slot = offset / ps5->frameSize;
-+    if (slot >= ps5->frameCount)
-+        return -1;
-+    return (int)slot;
++    const size_t slot = offset / ps5->frameSize;
++    return slot < ps5->frameCount ? (int)slot : -1;
 +}
++
++static void clearPending(Ps5Context* ps5);
 +
 +/**
 + * Starts the chip's decoder for one stream.
@@ -590,15 +604,19 @@
 +        .max_frame_height          = height ? (int32_t)((height + 63) & ~63) : 2176,
 +        // The decoder's picture store: the decoder sizes it itself.
 +        .max_dpb_frame_count       = -1,
-+        // Four pictures in flight: the pipeline of one costs throughput, and
-+        // the console refuses the decoder when the memory does not fit.
-+        .decode_pipeline_depth     = 4,
++        // One picture in flight: the pipeline of four needs many more
++        // picture buffers and made B-frame streams run out of them. One still
++        // decodes far faster than 24 fps needs.
++        .decode_pipeline_depth     = 1,
 +        .compute_queue             = queue,
 +        .cpu_affinity_mask         = 0x3f,
 +        .cpu_thread_priority       = 700,
 +        .optimize_progressive_video = true,
 +    };
-+    ps5->frameCount = 10;
++    // The decoder holds up to max_dpb (4 at 1080p) plus reorder and pipeline
++    // pictures. 16 buffers matches the validated PS5 VLC/ps5upload set and
++    // leaves ample headroom; 10 ran out on 1080p H.264 with B-frames.
++    ps5->frameCount = 16;
 +
 +    int bringUp = -1;
 +    for (int attempt = 0; attempt < 3; attempt++) {
@@ -615,7 +633,9 @@
 +            return AVERROR_EXTERNAL;
 +        }
 +        size_t alignment = mem.frame_buffer_alignment > PAGE_16K ? mem.frame_buffer_alignment : PAGE_16K;
-+        ps5->frameSize  = (mem.max_frame_buffer_size + alignment - 1) & ~(alignment - 1);
++        if (alignment == 0)
++            alignment = PAGE_16K;
++        ps5->frameSize = ((mem.max_frame_buffer_size + alignment - 1) / alignment) * alignment;
 +
 +        int ok = (!mem.cpu_memory_size || memCpu(&ps5->cpu, mem.cpu_memory_size) == 0) &&
 +                 (!mem.gpu_memory_size ||
@@ -712,6 +732,13 @@
 +    ps5->roomWidth    = config.max_frame_width;
 +    ps5->roomHeight   = config.max_frame_height;
 +    ps5->roomLevel    = (int)config.max_level;
++    memset(ps5->held, 0, sizeof(ps5->held));
++    ps5->nextSlot     = 0;
++    ps5->nextAu       = 0;
++    ps5->lastSlot     = 0;
++    ps5->hasPicture   = 0;
++    ps5->draining     = 0;
++    ps5->silent       = 0;
 +    av_log(ps5, AV_LOG_INFO, "The console's video decoder is ready (%s %dx%d, %u pictures of %zu KiB)\n",
 +           codec == VDEC_CODEC_AVC ? "H.264" : "HEVC", config.max_frame_width, config.max_frame_height,
 +           ps5->frameCount, ps5->frameSize >> 10);
@@ -736,6 +763,14 @@
 +    memFree(&ps5->cpu);
 +    ff_dovi_ctx_flush(&ps5->dovi_ctx);
 +    ps5->has_dovi = 0;
++    memset(ps5->held, 0, sizeof(ps5->held));
++    ps5->nextSlot   = 0;
++    ps5->nextAu     = 0;
++    ps5->lastSlot   = 0;
++    ps5->hasPicture = 0;
++    ps5->draining   = 0;
++    ps5->silent     = 0;
++    clearPending(ps5);
 +}
 +
 +/**
@@ -749,6 +784,7 @@
 +
 +    // The bitstream filter leaves the data in Annex B already.
 +    av_freep(&ps5->headers);
++    ps5->headersSize = 0;
 +    ps5->headers = av_malloc(size);
 +    if (!ps5->headers)
 +        return AVERROR(ENOMEM);
@@ -1128,13 +1164,11 @@
 + * Returns the number of bytes written, or -1 when the unit is not in Annex B
 + * (the caller then hands it over as it is).
 + */
-+#define VDEC_MAX_UNITS 512
-+
-+static int cleanAccessUnit(uint8_t* dst, const uint8_t* au, int size, int hevc)
++static int cleanAccessUnit(Ps5Context* ps5, uint8_t* dst, const uint8_t* au, int size, int hevc)
 +{
-+    int startAt[VDEC_MAX_UNITS];
-+    int unitAt[VDEC_MAX_UNITS];
-+    int endAt[VDEC_MAX_UNITS];
++    int* startAt = ps5->cleanStart;
++    int* unitAt  = ps5->cleanUnit;
++    int* endAt   = ps5->cleanEnd;
 +    int count = 0;
 +
 +    // The units of the parameter sets, by type: HEVC 32/33/34, H.264 7/8.
@@ -1250,8 +1284,35 @@
 + * The access unit the chip reads: the parameter sets and the packet.
 + */
 +static int buildAccessUnit(Ps5Context* ps5, const AVPacket* pkt, uint8_t** out, size_t* outSize){
-+    size_t headers = ps5->headersSize;
-+    size_t total   = headers + (size_t)pkt->size;
++    const int hevc = ps5->codec == VDEC_CODEC_HEVC;
++    const uint8_t* data   = pkt->data;
++    const int      pktSize = pkt->size;
++
++    // The container's parameter sets only belong in front of a key picture,
++    // and only when the packet does not carry its own: adding them to every
++    // B/P picture made the chip see SPS/PPS before every frame.
++    int hasParams = 0;
++    int isKey = 0;
++    for (int i = 0; i + 4 < pktSize; i++) {
++        if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1)
++            continue;
++        int at = i + 3;
++        int type = hevc ? ((data[at] >> 1) & 0x3f) : (data[at] & 0x1f);
++        if (hevc) {
++            if (type == 32 || type == 33 || type == 34)
++                hasParams = 1;
++            else if (type >= 16 && type <= 23)
++                isKey = 1;
++        } else {
++            if (type == 7 || type == 8)
++                hasParams = 1;
++            else if (type == 5)
++                isKey = 1;
++        }
++        i = at;
++    }
++    const size_t headers = (isKey && !hasParams) ? ps5->headersSize : 0;
++    const size_t total   = headers + (size_t)pktSize;
 +    if (total > AU_SLOT_SIZE)
 +        return AVERROR_INVALIDDATA;
 +
@@ -1270,7 +1331,7 @@
 +    if (total > 0) {
 +        uint8_t* clean = av_malloc(total);
 +        if (clean) {
-+            int written = cleanAccessUnit(clean, au, (int)total, ps5->codec == VDEC_CODEC_HEVC);
++            int written = cleanAccessUnit(ps5, clean, au, (int)total, ps5->codec == VDEC_CODEC_HEVC);
 +            if (written > 0) {
 +                memcpy(au, clean, (size_t)written);
 +                size = (size_t)written;
@@ -1333,6 +1394,30 @@
 + * Hands the picture the chip produced to the caller.
 + */
 +
++static void setPictureProps(AVCodecContext* avctx, AVFrame* frame, const VdecOutput* out,
++                            int64_t pts, int tenBit)
++{
++    Ps5Context* ps5 = avctx->priv_data;
++    frame->format      = tenBit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
++    frame->width       = out->frame_width;
++    frame->height      = out->frame_height;
++    frame->pts         = pts;
++    frame->color_range = AVCOL_RANGE_MPEG;
++    if (ps5->dovi_profile == 8 && ps5->dovi_compat_id == 4) {
++        frame->color_trc       = AVCOL_TRC_ARIB_STD_B67;
++        frame->color_primaries = AVCOL_PRI_BT2020;
++        frame->colorspace      = AVCOL_SPC_BT2020_NCL;
++    } else if (ps5->dovi_profile == 5) {
++        frame->color_trc       = AVCOL_TRC_SMPTEST2084;
++        frame->color_primaries = AVCOL_PRI_BT2020;
++        frame->colorspace      = AVCOL_SPC_UNSPECIFIED;
++    } else {
++        frame->color_primaries = avctx->color_primaries ? avctx->color_primaries : (tenBit ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709);
++        frame->color_trc       = avctx->color_trc ? avctx->color_trc : (tenBit ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_BT709);
++        frame->colorspace      = avctx->colorspace ? avctx->colorspace : (tenBit ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709);
++    }
++}
++
 +static int outputPicture(AVCodecContext* avctx, AVFrame* frame, const VdecOutput* out, int64_t pts, AVBufferRef* dovi_buf)
 +{
 +    Ps5Context* ps5 = avctx->priv_data;
@@ -1355,44 +1440,65 @@
 +        return AVERROR_INVALIDDATA;
 +    }
 +
-+    bpp = ps5->tenBit ? 2 : 1;
-+    row_bytes = out->frame_width * bpp;
-+    size_t samples = out->frame_pitch ? out->frame_pitch : out->frame_width;
++    const uint32_t width  = out->frame_width;
++    const uint32_t height = out->frame_height;
++    if ((ps5->roomWidth > 0 && width > (uint32_t)ps5->roomWidth) ||
++        (ps5->roomHeight > 0 && height > (uint32_t)ps5->roomHeight)) {
++        fprintf(stderr,
++                "[wiliwili] the console's decoder: picture %ux%u does not fit the room %dx%d\n",
++                width, height, ps5->roomWidth, ps5->roomHeight);
++        return AVERROR_INVALIDDATA;
++    }
++
++    bpp       = ps5->tenBit ? 2 : 1;
++    row_bytes = width * bpp;
++    size_t samples = out->frame_pitch ? out->frame_pitch : width;
 +    pitch = out->frame_pitch_in_bytes;
 +    if (pitch < (size_t)row_bytes) {
 +        pitch = samples * bpp;
++        if (pitch < (size_t)row_bytes)
++            pitch = row_bytes;
 +    }
-+    surface_height = (size_t)out->frame_height;
-+    static int log_surf_once = 0;
-+    if (log_surf_once < 10) {
-+        log_surf_once++;
-+        fprintf(stderr, "[ps5_surf] 10bit=%d frame=%dx%d pitch_s=%u pitch_b=%u pitch=%zu row_b=%u surfH=%zu fmt=0x%x\n",
-+                ps5->tenBit, out->frame_width, out->frame_height, out->frame_pitch,
-+                out->frame_pitch_in_bytes, pitch, row_bytes, surface_height, out->frame_format);
-+    }
++    // The chip's picture buffer is pitch * height * 1.5 bytes. A bogus pitch
++    // or height from the driver must never turn into an out-of-bounds copy.
++    if (pitch > ((size_t)16 << 20) || height > 16384 || width > 16384)
++        return AVERROR_INVALIDDATA;
++    surface_height = (size_t)height;
++    luma           = pitch * height;
++    chroma         = pitch * (height / 2);
 +    surface_luma   = pitch * surface_height;
-+    luma           = pitch * out->frame_height;
-+    chroma         = pitch * (out->frame_height / 2);
 +    needed         = luma + chroma;
-+
-+    frame->format      = ps5->tenBit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-+    frame->width       = out->frame_width;
-+    frame->height      = out->frame_height;
-+    frame->pts         = pts;
-+    frame->color_range = AVCOL_RANGE_MPEG;
-+    if (ps5->dovi_profile == 8 && ps5->dovi_compat_id == 4) {
-+        frame->color_trc       = AVCOL_TRC_ARIB_STD_B67;
-+        frame->color_primaries = AVCOL_PRI_BT2020;
-+        frame->colorspace      = AVCOL_SPC_BT2020_NCL;
-+    } else if (ps5->dovi_profile == 5) {
-+        frame->color_trc       = AVCOL_TRC_SMPTEST2084;
-+        frame->color_primaries = AVCOL_PRI_BT2020;
-+        frame->colorspace      = AVCOL_SPC_UNSPECIFIED;
-+    } else {
-+        frame->color_primaries = avctx->color_primaries ? avctx->color_primaries : (ps5->tenBit ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709);
-+        frame->color_trc       = avctx->color_trc ? avctx->color_trc : (ps5->tenBit ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_BT709);
-+        frame->colorspace      = avctx->colorspace ? avctx->colorspace : (ps5->tenBit ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709);
++    size_t srcSize = out->frame_buffer_size ? (size_t)out->frame_buffer_size : ps5->frameSize;
++    if (ps5->frameSize && needed > ps5->frameSize) {
++        fprintf(stderr,
++                "[wiliwili] the console's decoder: picture copy %zu bytes exceeds the slot %zu\n",
++                needed, ps5->frameSize);
++        return AVERROR_INVALIDDATA;
 +    }
++    if (srcSize && needed > srcSize) {
++        fprintf(stderr,
++                "[wiliwili] the console's decoder: picture copy %zu bytes exceeds the buffer %zu\n",
++                needed, srcSize);
++        return AVERROR_INVALIDDATA;
++    }
++    const int slot = frameSlotOf(ps5, out->frame_buffer);
++    if (slot < 0) {
++        fprintf(stderr, "[wiliwili] the console's decoder: picture buffer outside the store\n");
++        return AVERROR_INVALIDDATA;
++    }
++    {
++        static int log_surf_once = 0;
++        if (log_surf_once < 10) {
++            log_surf_once++;
++            fprintf(stderr,
++                    "[ps5_surf] 10bit=%d frame=%ux%u pitch_s=%u pitch_b=%u pitch=%zu row_b=%u "
++                    "fmt=0x%x slot=%d\n",
++                    ps5->tenBit, width, height, out->frame_pitch, out->frame_pitch_in_bytes, pitch,
++                    row_bytes, out->frame_format, slot);
++        }
++    }
++
++    setPictureProps(avctx, frame, out, pts, ps5->tenBit);
 +
 +    if (avctx->pix_fmt != frame->format || avctx->width != frame->width || avctx->height != frame->height) {
 +        avctx->pix_fmt = frame->format;
@@ -1400,39 +1506,33 @@
 +    }
 +
 +    ret = ff_get_buffer(avctx, frame, 0);
++    if (ret >= 0) {
++        if (frame->linesize[0] < (int)row_bytes || frame->linesize[1] < (int)row_bytes) {
++            fprintf(stderr,
++                    "[wiliwili] the console's decoder: frame stride %d/%d smaller than %u\n",
++                    frame->linesize[0], frame->linesize[1], row_bytes);
++            av_frame_unref(frame);
++            ret = AVERROR(ENOMEM);
++        }
++    }
 +    if (ret < 0) {
++        // ff_get_buffer clears the frame on failure. Keep the old manual
++        // allocation as a last resort, with the same checked pitch.
 +        AVBufferRef* buf = av_buffer_alloc(needed + AV_INPUT_BUFFER_PADDING_SIZE);
 +        if (!buf)
 +            return AVERROR(ENOMEM);
 +        memset(buf->data + needed, 0, AV_INPUT_BUFFER_PADDING_SIZE);
-+        frame->buf[0] = buf;
-+        frame->data[0] = buf->data;
-+        frame->linesize[0] = (int)pitch;
-+        frame->data[1]     = buf->data + luma;
-+        frame->linesize[1] = (int)pitch;
-+    }
-+
-+    // The picture the chip filled is described here, after ff_get_buffer has
-+    // had its say: a failed call empties the frame (av_frame_unref), which
-+    // also drops the format and the size, and the player then throws the
-+    // picture away as invalid and shows nothing while the chip decodes.
-+    frame->format      = ps5->tenBit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-+    frame->width       = out->frame_width;
-+    frame->height      = out->frame_height;
-+    frame->pts         = pts;
-+    frame->color_range = AVCOL_RANGE_MPEG;
-+    if (ps5->dovi_profile == 8 && ps5->dovi_compat_id == 4) {
-+        frame->color_trc       = AVCOL_TRC_ARIB_STD_B67;
-+        frame->color_primaries = AVCOL_PRI_BT2020;
-+        frame->colorspace      = AVCOL_SPC_BT2020_NCL;
-+    } else if (ps5->dovi_profile == 5) {
-+        frame->color_trc       = AVCOL_TRC_SMPTEST2084;
-+        frame->color_primaries = AVCOL_PRI_BT2020;
-+        frame->colorspace      = AVCOL_SPC_UNSPECIFIED;
++        frame->buf[0]       = buf;
++        frame->data[0]      = buf->data;
++        frame->data[1]      = buf->data + luma;
++        frame->linesize[0]  = (int)pitch;
++        frame->linesize[1]  = (int)pitch;
++        frame->extended_data = frame->data;
++        setPictureProps(avctx, frame, out, pts, ps5->tenBit);
 +    } else {
-+        frame->color_primaries = avctx->color_primaries ? avctx->color_primaries : (ps5->tenBit ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709);
-+        frame->color_trc       = avctx->color_trc ? avctx->color_trc : (ps5->tenBit ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_BT709);
-+        frame->colorspace      = avctx->colorspace ? avctx->colorspace : (ps5->tenBit ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709);
++        // The picture the chip filled is described after ff_get_buffer: a
++        // failed call would have cleared the format and size again.
++        setPictureProps(avctx, frame, out, pts, ps5->tenBit);
 +    }
 +
 +    if (avctx->color_trc != frame->color_trc || avctx->color_primaries != frame->color_primaries || avctx->colorspace != frame->colorspace) {
@@ -1444,31 +1544,21 @@
 +    // The picture comes out of the graphics memory: the copy back to the
 +    // processor is worth knowing about on a 4K video.
 +    start = av_gettime_relative();
-+    bpp = ps5->tenBit ? 2 : 1;
-+    row_bytes = out->frame_width * bpp;
 +    src_chroma = (const uint8_t*)out->frame_buffer + surface_luma;
-+    chroma_height = out->frame_height / 2;
++    chroma_height = height / 2;
 +
 +    if (ps5->tenBit) {
-+        // Sony PS5 sceVideodec2 outputs 10-bit pixels in LSB alignment (bits 9-0).
-+        // Standard AV_PIX_FMT_P010 requires MSB alignment (bits 15-6, shifted by 6).
-+        // Convert LSB to P010 by shifting left by 6.
-+        // Sony PS5 sceVideodec2 outputs 10-bit pixels in LSB alignment (bits 9-0).
-+        // Since the presentation surface and swscale run in standard SDR (BT.709 8-bit),
-+        // we apply high-quality HDR PQ -> SDR tone mapping via precomputed LUTs.
-+        // This expands the compressed dynamic range, preserves highlights,
-+        // and enhances color saturation from BT.2020 to vibrant BT.709.
-+        for (y = 0; y < out->frame_height; y++) {
++        for (y = 0; y < height; y++) {
 +            uint16_t* dst16 = (uint16_t*)(frame->data[0] + (size_t)y * frame->linesize[0]);
 +            const uint16_t* src16 = (const uint16_t*)((const uint8_t*)out->frame_buffer + (size_t)y * pitch);
-+            for (size_t x = 0; x < out->frame_width; x++) {
++            for (size_t x = 0; x < width; x++) {
 +                dst16[x] = (uint16_t)(src16[x] << 6);
 +            }
 +        }
 +        for (y = 0; y < chroma_height; y++) {
 +            uint16_t* dst16 = (uint16_t*)(frame->data[1] + (size_t)y * frame->linesize[1]);
 +            const uint16_t* src16 = (const uint16_t*)(src_chroma + (size_t)y * pitch);
-+            for (size_t x = 0; x < out->frame_width; x++) {
++            for (size_t x = 0; x < width; x++) {
 +                dst16[x] = (uint16_t)(src16[x] << 6);
 +            }
 +        }
@@ -1476,7 +1566,7 @@
 +        if (frame->linesize[0] == (int)pitch && pitch == row_bytes) {
 +            memcpy(frame->data[0], out->frame_buffer, luma);
 +        } else {
-+            for (y = 0; y < out->frame_height; y++) {
++            for (y = 0; y < height; y++) {
 +                memcpy(frame->data[0] + (size_t)y * frame->linesize[0],
 +                       (const uint8_t*)out->frame_buffer + (size_t)y * pitch,
 +                       row_bytes);
@@ -1538,6 +1628,12 @@
 +        .dts_data  = UINT64_MAX,
 +    };
 +    VdecFrameBuffer fb = nextFrameBuffer(ps5);
++    if (!fb.frame_buffer || !fb.frame_buffer_size) {
++        static long noSlotLogs = 0;
++        if (noSlotLogs++ < 10)
++            fprintf(stderr, "[wiliwili] the console's decoder: no free picture buffer\n");
++        return AVERROR(ENOSPC);
++    }
 +    memset(out, 0, sizeof(*out));
 +    out->this_size = sizeof(*out);
 +
@@ -1583,6 +1679,10 @@
 +static int drainDecoder(Ps5Context* ps5, VdecOutput* out)
 +{
 +    VdecFrameBuffer fb = nextFrameBuffer(ps5);
++    if (!fb.frame_buffer || !fb.frame_buffer_size) {
++        fprintf(stderr, "[wiliwili] the console's decoder: no free picture buffer for flush\n");
++        return AVERROR(ENOSPC);
++    }
 +    memset(out, 0, sizeof(*out));
 +    out->this_size = sizeof(*out);
 +
@@ -1692,6 +1792,12 @@
 +            VdecOutput out;
 +            int    chipRc = 0;
 +            ret = decodeAccessUnit(ps5, au, auSize, pkt->pts, &out, &chipRc);
++            if (ret == AVERROR(ENOSPC)) {
++                av_freep(&au);
++                av_packet_unref(pkt);
++                ps5->failed = 1;
++                return ret;
++            }
 +            if (ret < 0 && ps5->grown < 2) {
 +                // The chip refuses a picture that does not fit the room it
 +                // was given: the room and the level grow, and the picture is
@@ -1894,14 +2000,17 @@
 +            int rc = 0;
 +            PS5_RUN_GUARDED(rc = sceVideodec2Reset(ps5->decoder), rc);
 +        }
-+        for (unsigned i = 0; i < ps5->frameCount; i++)
-+            ps5->held[i] = false;
++        memset(ps5->held, 0, sizeof(ps5->held));
++        ps5->nextSlot     = 0;
++        ps5->nextAu       = 0;
++        ps5->lastSlot     = 0;
 +        clearPending(ps5);
 +        ps5->hasPicture   = 0;
 +        ps5->dropLeading  = 1;
 +        ps5->silent       = 0;
 +        ps5->draining     = 0;
-+        fprintf(stderr, "[wiliwili] hevc_ps5 flushed on seek!\n");
++        ps5->grown        = 0;
++        fprintf(stderr, "[wiliwili] ps5 decoder flushed on seek\n");
 +    }
 +}
 +
@@ -1943,6 +2052,7 @@
 +
 +PS5_DECODER(AV_CODEC_ID_H264, h264_ps5, "PS5 H.264 decoder", "h264_mp4toannexb");
 +PS5_DECODER(AV_CODEC_ID_HEVC, hevc_ps5, "PS5 HEVC decoder", "hevc_mp4toannexb");
+
 --- a/libswscale/swscale.c
 +++ b/libswscale/swscale.c
 @@ -1211,6 +1211,30 @@
