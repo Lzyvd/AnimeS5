@@ -81,6 +81,11 @@ public:
 
     void setFullscreen(bool fullscreen) { fullscreen_ = fullscreen; }
 
+    void setStats(bool visible, const std::vector<std::string>& lines) {
+        statsVisible_ = visible;
+        statsLines_ = lines;
+    }
+
     /// Called at the start of every frame, before the UI is drawn, so the
     /// frame rendered here is sampled by nanovg in the very same frame.
     void update() {
@@ -176,6 +181,7 @@ public:
         }
 
         drawDanmaku(vg, x, y, width, height);
+        if (statsVisible_ && !statsLines_.empty()) drawStats(vg, x, y, width, height);
 
         if (!fullscreen_) {
             const bool focused = brls::Application::getCurrentFocus() == this;
@@ -203,11 +209,48 @@ private:
     float drawWidth_ = 0.0f;
     float drawHeight_ = 0.0f;
     bool fullscreen_ = false;
+    bool statsVisible_ = false;
+    std::vector<std::string> statsLines_;
     bool renderedThisFrame_ = false;
     double smoothRawTime_ = -1.0;
     double smoothBaseTime_ = 0.0;
     long long smoothAtMs_ = 0;
     long long recreateFailedAt_ = 0;
+
+    void drawStats(NVGcontext* vg, float x, float y, float width, float height) {
+        const float fontSize = std::max(13.0f, std::min(18.0f, height * 0.032f));
+        const float lineH = fontSize * 1.48f;
+        const float pad = fontSize * 0.85f;
+        const int fontId = brls::Application::getFont(brls::FONT_REGULAR);
+        nvgFontFaceId(vg, fontId);
+        nvgFontSize(vg, fontSize);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        float maxW = 0.0f;
+        for (const auto& line : statsLines_) {
+            float bounds[4] = {0, 0, 0, 0};
+            nvgTextBounds(vg, 0.0f, 0.0f, line.c_str(), nullptr, bounds);
+            maxW = std::max(maxW, bounds[2] - bounds[0]);
+        }
+        const float panelW = std::min(maxW + pad * 2.0f, std::max(160.0f, width - 28.0f));
+        const float panelH = static_cast<float>(statsLines_.size()) * lineH + pad * 1.7f;
+        const float px = x + 14.0f;
+        const float py = y + 14.0f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, px, py, panelW, panelH, 10.0f);
+        nvgFillColor(vg, nvgRGBA(0, 0, 0, 188));
+        nvgFill(vg);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 38));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+        nvgFontSize(vg, fontSize);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        for (size_t i = 0; i < statsLines_.size(); ++i) {
+            nvgFillColor(vg, i == 0 ? nvgRGBA(145, 212, 255, 255)
+                                    : nvgRGBA(255, 255, 255, 238));
+            nvgText(vg, px + pad, py + pad * 0.85f + static_cast<float>(i) * lineH,
+                    statsLines_[i].c_str(), nullptr);
+        }
+    }
 
     void release() {
         NVGcontext* vg = brls::Application::getNVGContext();
@@ -585,7 +628,7 @@ public:
                   const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                   const std::vector<std::string>& roadEpisodes,
                   const std::vector<std::string>& roadNames, const std::string& roadName,
-                  const std::string& sourceUrl = "")
+                  const std::string& sourceUrl = "", double initialPosition = 0.0)
         : Overlay(item.displayName()),
           shell_(shell),
           item_(item),
@@ -596,7 +639,10 @@ public:
           roadEpisodes_(roadEpisodes),
           roadNames_(roadNames),
           roadName_(roadName),
-          sourceUrl_(sourceUrl) {
+          sourceUrl_(sourceUrl),
+          pendingSeekSeconds_(initialPosition),
+          pendingSeekDone_(initialPosition <= 1.0) {
+        playUrl_ = episodeUrl;
         auto* content = this->content();
         useLogStyle_ = Settings::instance().getString(settings::kPlayerLoadingStyle, "log") != "animation";
 
@@ -872,6 +918,12 @@ private:
     std::vector<std::string> roadNames_;
     std::string roadName_;
     std::string sourceUrl_;
+    std::string playUrl_;
+    double pendingSeekSeconds_ = 0.0;
+    bool pendingSeekDone_ = true;
+    bool showStats_ = false;
+    bool statsApplied_ = false;
+    long long lastStatsAtMs_ = 0;
 
     brls::Box* videoArea = nullptr;
     VideoView* videoView = nullptr;
@@ -1085,14 +1137,14 @@ private:
 
             bindPlayerCallbacks(playGeneration_);
 
+            if (pendingSeekSeconds_ > 1.0) {
+                logLine("准备恢复上次观看位置: " +
+                        formatClock(static_cast<int>(std::lround(pendingSeekSeconds_))));
+            }
             if (item_.id <= 0) {
-                // Playback test: item.id 0 means a local file, not an episode
-                // of a rule; open it directly without danmaku or a rule lookup.
-                showLoading("正在打开测试视频…");
-                logLine("打开本地测试视频: " + episodeUrl_);
-                std::map<std::string, std::string> headers;
-                headers["user-agent"] = HttpClient::instance().userAgent();
-                player_->open(episodeUrl_, headers);
+                // Playback test: item.id 0 means a bundled clip, not an
+                // episode of a rule; open it directly without danmaku.
+                openTestEpisode();
             } else {
                 resolveAndPlay();
             }
@@ -1140,6 +1192,27 @@ private:
         }
         headers["user-agent"] = agent;
         return headers;
+    }
+
+    void openTestEpisode() {
+        if (player_ == nullptr) return;
+        const int generation = ++playGeneration_;
+        bindPlayerCallbacks(generation);
+        playbackStarted_ = false;
+        playbackFailed_ = false;
+        lastPlaybackError_.clear();
+        lastPlaybackErrorAt_ = 0;
+        lastState_ = PlaybackState{};
+        pendingSeekDone_ = true;
+        osd_->buffering_ = false;
+        osd_->bufferText_.clear();
+        lastBufferText_.clear();
+        showLoading("正在打开测试视频…");
+        logLine("打开测试视频: " + episodeName_ + " · " + episodeUrl_);
+        playUrl_ = episodeUrl_;
+        std::map<std::string, std::string> headers;
+        headers["user-agent"] = HttpClient::instance().userAgent();
+        player_->open(episodeUrl_, headers);
     }
 
     void resolveAndPlay() {
@@ -1224,6 +1297,7 @@ private:
                 showLoading("正在缓冲视频…");
                 logLine("交给播放器加载: " + result.url);
                 markStage("animes5: player-open");
+                playUrl_ = result.url;
                 player_->open(result.url, headers);
             });
         });
@@ -1252,6 +1326,7 @@ private:
             if (progressBar != nullptr) progressBar->setProgress(time, duration);
             if (fsProgress_ != nullptr) fsProgress_->setProgress(time, duration);
         }
+        updateVideoStats();
         updateRadial();
     }
 
@@ -1332,6 +1407,13 @@ private:
             togglePlayPause();
         } else if (action == "episodes") {
             openEpisodePicker();
+        } else if (action == "stats") {
+            showStats_ = !showStats_;
+            lastStatsAtMs_ = 0;
+            updateVideoStats();
+            if (osd_ != nullptr) {
+                osd_->showToast(showStats_ ? "视频信息已开启" : "视频信息已关闭", 900);
+            }
         }
     }
 
@@ -1463,6 +1545,21 @@ private:
             if (fsStatusLabel_ != nullptr) fsStatusLabel_->setText(waiting);
         }
 
+        // Watch-history resume: seek once the file has been loaded.
+        if (!pendingSeekDone_ && player_ != nullptr && state.loaded && state.width > 0 &&
+            state.duration > 0.0) {
+            pendingSeekDone_ = true;
+            double target = pendingSeekSeconds_;
+            if (target > state.duration - 1.0) target = std::max(0.0, state.duration - 1.0);
+            pendingSeekSeconds_ = 0.0;
+            lastSavedPosition = target;
+            player_->seek(target);
+            const int seconds = static_cast<int>(std::lround(target));
+            const std::string clock = formatClock(seconds);
+            logLine("恢复上次观看位置: " + clock);
+            if (osd_ != nullptr) osd_->showToast("已跳转到 " + clock, 1400);
+        }
+
         // The buffering badge over the fullscreen video always carries the
         // measured speed once playback has started.
         if (osd_ != nullptr) {
@@ -1486,6 +1583,104 @@ private:
             lastSavedPosition = state.time;
             saveHistory(state.time, state.duration);
         }
+    }
+
+    static std::string formatClock(int seconds)
+    {
+        if (seconds < 0) seconds = 0;
+        const int h = seconds / 3600;
+        const int m = (seconds % 3600) / 60;
+        const int s = seconds % 60;
+        char buffer[24];
+        if (h > 0) {
+            std::snprintf(buffer, sizeof(buffer), "%d:%02d:%02d", h, m, s);
+        } else {
+            std::snprintf(buffer, sizeof(buffer), "%02d:%02d", m, s);
+        }
+        return std::string(buffer);
+    }
+
+    static std::string bitrateText(double bitsPerSecond)
+    {
+        if (bitsPerSecond <= 0.0) return "未知";
+        if (bitsPerSecond >= 1000000.0) {
+            return formatDouble(bitsPerSecond / 1000000.0, 2) + " Mb/s";
+        }
+        return std::to_string(static_cast<int>(std::lround(bitsPerSecond / 1000.0))) + " kb/s";
+    }
+
+    void updateVideoStats()
+    {
+        if (videoView == nullptr) return;
+        if (!showStats_) {
+            if (statsApplied_) {
+                statsApplied_ = false;
+                lastStatsAtMs_ = 0;
+                videoView->setStats(false, {});
+            }
+            return;
+        }
+        const long long now = nowMs();
+        if (lastStatsAtMs_ != 0 && now - lastStatsAtMs_ < 400) return;
+        lastStatsAtMs_ = now;
+        auto prop = [this](const char* name) -> std::string {
+            return player_ != nullptr ? player_->property(name) : std::string();
+        };
+        std::vector<std::string> lines;
+        lines.push_back("视频信息");
+
+        std::string codec = trim(prop("video-codec"));
+        const std::string format = trim(prop("video-format"));
+        const std::string pix = trim(prop("video-params/pixelformat"));
+        if (codec.empty()) codec = format.empty() ? lastState_.videoCodec : format;
+        std::string codecLine = "编码: " + (codec.empty() ? std::string("未知") : codec);
+        if (!format.empty() && codec != format) codecLine += " (" + format + ")";
+        if (!pix.empty()) codecLine += " · " + pix;
+        lines.push_back(codecLine);
+
+        lines.push_back("视频码率: " + bitrateText(parseDouble(prop("video-bitrate"), 0.0)));
+
+        int width = lastState_.width;
+        int height = lastState_.height;
+        if (width <= 0) width = static_cast<int>(parseInt(prop("width"), 0));
+        if (height <= 0) height = static_cast<int>(parseInt(prop("height"), 0));
+        lines.push_back("分辨率: " + (width > 0 && height > 0
+                                         ? std::to_string(width) + "×" + std::to_string(height)
+                                         : std::string("未知")));
+        lines.push_back("输出分辨率: " + std::to_string(brls::Application::windowWidth) + "×" +
+                        std::to_string(brls::Application::windowHeight) + "（渲染 1920×1080）");
+
+        const double containerFps = parseDouble(prop("container-fps"), 0.0);
+        double fps = parseDouble(prop("estimated-vf-fps"), 0.0);
+        if (fps <= 0.0) fps = containerFps;
+        std::string fpsLine = "帧率: " + (fps > 0.0 ? formatDouble(fps, 3) + " fps" : "未知");
+        if (containerFps > 0.0 && std::fabs(fps - containerFps) > 0.01) {
+            fpsLine += "（容器 " + formatDouble(containerFps, 3) + "）";
+        }
+        lines.push_back(fpsLine);
+
+        std::string audio = trim(prop("audio-codec"));
+        if (audio.empty()) audio = lastState_.audioCodec;
+        if (!audio.empty()) {
+            std::string audioLine = "音频: " + audio;
+            const double audioBitrate = parseDouble(prop("audio-bitrate"), 0.0);
+            if (audioBitrate > 0.0) audioLine += " · " + bitrateText(audioBitrate);
+            lines.push_back(audioLine);
+        }
+        if (lastState_.duration > 0.0) {
+            lines.push_back("时长: " + formatClock(static_cast<int>(std::lround(lastState_.duration))));
+        }
+
+        const std::string source = !playUrl_.empty() ? playUrl_ : episodeUrl_;
+        lines.push_back("源地址:");
+        std::string remaining = source;
+        while (!remaining.empty()) {
+            const size_t chunk = std::min<size_t>(54, remaining.size());
+            lines.push_back("  " + remaining.substr(0, chunk));
+            remaining.erase(0, chunk);
+        }
+        statsApplied_ = true;
+        videoView->setStats(true, lines);
     }
 
     void saveHistory(double position = 0.0, double duration = 0.0) {
@@ -1626,6 +1821,9 @@ private:
         lastSavedPosition = 0.0;
         playbackStarted_ = false;
         lastState_ = PlaybackState{};
+        pendingSeekSeconds_ = 0.0;
+        pendingSeekDone_ = true;
+        if (videoView != nullptr) videoView->setStats(showStats_, {});
         if (progressBar != nullptr) progressBar->setProgress(0.0, 0.0);
         if (fsProgress_ != nullptr) fsProgress_->setProgress(0.0, 0.0);
         if (danmaku_) danmaku_->setEntries({});
@@ -1638,7 +1836,11 @@ private:
         logLines_.clear();
         logLine("切换剧集: " + episodeName_);
         logLine("解析起点: " + episodeUrl_);
-        resolveAndPlay();
+        if (item_.id <= 0) {
+            openTestEpisode();
+        } else {
+            resolveAndPlay();
+        }
     }
 };
 
@@ -1646,26 +1848,43 @@ private:
 
 void openPlaybackTestOverlay(Shell* shell) {
     if (shell == nullptr) return;
-    const std::string relative = "resources/media/playtest.mp4";
-    const std::vector<std::string> candidates = {
-        paths::assetsRoot() + "/media/playtest.mp4",
-        std::string("/app0/resources/media/playtest.mp4"),
-        relative,
+
+    struct TestClip {
+        const char* file;
+        const char* label;
     };
-    // The title sandbox does not always let mpv open files under /app0, so
-    // copy the bundled clip into the data directory once and play that copy.
-    std::string bytes;
-    for (const auto& candidate : candidates) {
-        errno = 0;
-        FILE* file = std::fopen(candidate.c_str(), "rb");
-        if (file != nullptr) {
-            char buffer[65536];
-            size_t count = 0;
-            while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
-                bytes.append(buffer, count);
+    const TestClip clips[] = {
+        {"playtest_h264.mp4", "H.264"},
+        {"playtest_h265.mp4", "H.265 (HEVC)"},
+        {"playtest_av1.mp4", "AV1"},
+    };
+
+    static std::vector<std::shared_ptr<LocalHttpServer>> testServers;
+    testServers.clear();
+    std::vector<std::string> urls;
+    std::vector<std::string> names;
+
+    auto readAsset = [](const std::string& relative, std::string& bytes) {
+        const std::vector<std::string> candidates = {
+            paths::assetsRoot() + "/" + relative,
+            std::string("/app0/resources/") + relative,
+            std::string("resources/") + relative,
+        };
+        bytes.clear();
+        for (const auto& candidate : candidates) {
+            errno = 0;
+            FILE* file = std::fopen(candidate.c_str(), "rb");
+            if (file != nullptr) {
+                char buffer[65536];
+                size_t count = 0;
+                while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+                    bytes.append(buffer, count);
+                }
+                const bool failed = std::ferror(file) != 0;
+                std::fclose(file);
+                if (!failed && !bytes.empty()) return true;
+                bytes.clear();
             }
-            std::fclose(file);
-        } else {
             // The title sandbox may refuse stdio probes; try the raw syscall
             // the same way the bundled font loader does.
             const int fd = ::open(candidate.c_str(), O_RDONLY);
@@ -1676,47 +1895,48 @@ void openPlaybackTestOverlay(Shell* shell) {
                     bytes.append(buffer, static_cast<size_t>(count));
                 }
                 ::close(fd);
+                if (!bytes.empty()) return true;
             }
+            bytes.clear();
         }
-        if (!bytes.empty()) break;
-    }
-    // Serve the bundled clip over loopback http so mpv takes the same
-    // streaming path as a network episode; handing it a file from the title
-    // sandbox crashed inside mpv's demuxer on the console.
-    static std::shared_ptr<LocalHttpServer> testServer;
-    std::string videoPath;
-    if (!bytes.empty()) {
-        testServer = std::make_shared<LocalHttpServer>();
-        if (!testServer->start(bytes, "/playtest.mp4")) {
-            testServer.reset();
-        }
-    }
-    if (testServer) {
-        videoPath = testServer->url();
-    } else {
-        if (!bytes.empty()) {
-            videoPath = paths::cacheDirectory() + "/playtest.mp4";
-            if (fsutil::fileSize(videoPath) != bytes.size()) {
+        return false;
+    };
+
+    for (const TestClip& clip : clips) {
+        std::string bytes;
+        const std::string relative = std::string("media/") + clip.file;
+        if (!readAsset(relative, bytes)) continue;
+
+        // Serve each clip over loopback http so mpv takes the same streaming
+        // path as a network episode; handing it a file from the title
+        // sandbox crashed inside mpv's demuxer on the console.
+        std::string url;
+        auto server = std::make_shared<LocalHttpServer>();
+        if (server->start(bytes, std::string("/") + clip.file)) {
+            testServers.push_back(server);
+            url = server->url();
+        } else {
+            url = paths::cacheDirectory() + "/" + clip.file;
+            if (fsutil::fileSize(url) != bytes.size()) {
                 fsutil::ensureDirectory(paths::cacheDirectory());
-                if (!fsutil::writeFileAtomic(videoPath, bytes)) videoPath.clear();
+                if (!fsutil::writeFileAtomic(url, bytes)) url.clear();
             }
         }
-        if (videoPath.empty()) {
-            for (const auto& candidate : candidates) {
-                if (fsutil::exists(candidate)) {
-                    videoPath = candidate;
-                    break;
-                }
-            }
-        }
-        if (videoPath.empty()) videoPath = candidates.front();
+        if (url.empty()) continue;
+        Logger::instance().info("player", std::string("playback test clip: ") + clip.label + " " +
+                                             url + " (" + std::to_string(bytes.size()) + " bytes)");
+        urls.push_back(url);
+        names.push_back(clip.label);
     }
-    Logger::instance().info("player", "playback test: " + videoPath + " (" +
-                                         std::to_string(bytes.size()) + " bytes)");
+    if (urls.empty()) {
+        Logger::instance().error("player", "playback test: no bundled test clips found");
+    }
     BangumiItem item;
     item.name = "播放测试";
     item.nameCn = "播放测试";
-    auto* overlay = new PlayerOverlay(shell, item, "", videoPath, "内置测试视频", 0, {}, {}, "");
+    auto* overlay = new PlayerOverlay(shell, item, "", urls.empty() ? std::string() : urls.front(),
+                                      urls.empty() ? std::string() : names.front(), 0, urls, names,
+                                      "编码测试", "");
     shell->pushOverlay(overlay);
     overlay->begin();
 }
@@ -1725,10 +1945,11 @@ void openPlayerOverlay(Shell* shell, const BangumiItem& item, const std::string&
                        const std::string& episodeUrl, const std::string& episodeName,
                        int episodeIndex, const std::vector<std::string>& roadEpisodes,
                        const std::vector<std::string>& roadNames, const std::string& roadName,
-                       const std::string& sourceUrl) {
+                       const std::string& sourceUrl, double initialPosition) {
     if (shell == nullptr) return;
     auto* overlay = new PlayerOverlay(shell, item, pluginName, episodeUrl, episodeName,
-                                      episodeIndex, roadEpisodes, roadNames, roadName, sourceUrl);
+                                      episodeIndex, roadEpisodes, roadNames, roadName, sourceUrl,
+                                      initialPosition);
     shell->pushOverlay(overlay);
     overlay->begin();
 }

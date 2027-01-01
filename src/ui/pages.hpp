@@ -29,6 +29,7 @@ struct DetailResume {
     std::string roadName;
     std::string episodeName;
     int episodeIndex = 0;
+    double position = 0.0;
 };
 
 /// Opens the detail page for a subject, pushed over the shell. When `resume`
@@ -40,7 +41,7 @@ void openPlayer(Shell* shell, const BangumiItem& item, const std::string& plugin
                 const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                 const std::vector<std::string>& roadEpisodes,
                 const std::vector<std::string>& roadNames, const std::string& roadName,
-                const std::string& sourceUrl = "");
+                const std::string& sourceUrl = "", double initialPosition = 0.0);
 
 /// Opens the rule manager.
 void openRuleManager(Shell* shell);

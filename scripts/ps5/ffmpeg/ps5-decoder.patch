@@ -242,6 +242,7 @@
 +static __thread volatile sig_atomic_t g_abortArmed = 0;
 +static struct sigaction g_oldAbort;
 +static struct sigaction g_oldSegv;
++static struct sigaction g_oldIll;
 +
 +static void abortHandler(int number, siginfo_t* info, void* context)
 +{
@@ -258,7 +259,9 @@
 +        g_abortArmed = 0;
 +        siglongjmp(g_abortJump, number);
 +    }
-+    struct sigaction* previous = number == SIGABRT ? &g_oldAbort : &g_oldSegv;
++    struct sigaction* previous = number == SIGABRT ? &g_oldAbort
++                               : number == SIGSEGV ? &g_oldSegv
++                                                   : &g_oldIll;
 +    if (previous->sa_flags & SA_SIGINFO)
 +        previous->sa_sigaction(number, info, context);
 +    else if (previous->sa_handler != SIG_DFL && previous->sa_handler != SIG_IGN)
@@ -281,6 +284,7 @@
 +        action.sa_flags     = SA_SIGINFO;                                               \
 +        sigaction(SIGABRT, &action, &g_oldAbort);                                        \
 +        sigaction(SIGSEGV, &action, &g_oldSegv);                                        \
++        sigaction(SIGILL, &action, &g_oldIll);                                          \
 +        g_abortArmed = 1;                                                               \
 +        if (sigsetjmp(g_abortJump, 1) == 0) {                                           \
 +            work;                                                                       \
@@ -291,6 +295,7 @@
 +        g_abortArmed = 0;                                                               \
 +        sigaction(SIGABRT, &g_oldAbort, NULL);                                          \
 +        sigaction(SIGSEGV, &g_oldSegv, NULL);                                           \
++        sigaction(SIGILL, &g_oldIll, NULL);                                             \
 +    } while (0)
 +
 +static size_t round16k(size_t value)
@@ -1134,9 +1139,11 @@
 +
 +    // The units of the parameter sets, by type: HEVC 32/33/34, H.264 7/8.
 +    int first = -1;
++    int firstUnit = -1;
 +    for (int i = 0; i + 3 <= size; i++) {
 +        if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
 +            first = (i > 0 && au[i - 1] == 0) ? i - 1 : i;
++            firstUnit = i + 3;
 +            break;
 +        }
 +    }
@@ -1144,7 +1151,7 @@
 +        return -1;
 +
 +    int sc = first;
-+    int unit = first + 3;
++    int unit = firstUnit;
 +    while (unit < size && count < VDEC_MAX_UNITS) {
 +        int nextSc = size;
 +        int nextUnit = -1;
@@ -1263,7 +1270,7 @@
 +    if (total > 0) {
 +        uint8_t* clean = av_malloc(total);
 +        if (clean) {
-+            int written = cleanAccessUnit(clean, au, (int)total, 1);
++            int written = cleanAccessUnit(clean, au, (int)total, ps5->codec == VDEC_CODEC_HEVC);
 +            if (written > 0) {
 +                memcpy(au, clean, (size_t)written);
 +                size = (size_t)written;

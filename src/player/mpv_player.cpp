@@ -272,7 +272,7 @@ bool MpvPlayer::initialize() {
     if (hardware) {
         mpv_set_option_string(handle, "vd", "h264_ps5,hevc_ps5,h264,hevc");
     } else {
-        mpv_set_option_string(handle, "vd", "!h264_ps5,!hevc_ps5,auto");
+        mpv_set_option_string(handle, "vd", "h264,hevc");
     }
     mpv_set_option_string(handle, "ao", "sdl");
     mpv_set_option_string(handle, "audio-channels", "stereo");

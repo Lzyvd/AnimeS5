@@ -25,6 +25,7 @@ inline const std::vector<QuickWheelAction>& quickWheelActions() {
         {"seek_forward", "快进 10 秒"},
         {"pause", "暂停/继续"},
         {"episodes", "选集"},
+        {"stats", "视频信息"},
         {"none", "无操作"},
     };
     return actions;

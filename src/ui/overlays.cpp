@@ -461,6 +461,8 @@ private:
     bool resumePending_ = false;
     int resumeRoadIndex_ = -1;
     int resumeEpisodeIndex_ = -1;
+    bool autoPlayResume_ = false;
+    double resumePlayPosition_ = 0.0;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void applyItemMeta() {
@@ -861,6 +863,8 @@ private:
             }
             resumeRoadIndex_ = initialRoad;
             resumeEpisodeIndex_ = resumeEpisode;
+            autoPlayResume_ = true;
+            resumePlayPosition_ = resume_.position;
             hasResume_ = false;
             if (shell_ != nullptr) {
                 showToast(shell_, "已恢复上次的源与选集");
@@ -957,6 +961,21 @@ private:
             if (targetButton != nullptr) {
                 brls::Application::giveFocus(targetButton);
             }
+            // Opening a history entry goes straight to the recorded episode;
+            // the player then seeks to the saved position once it is loaded.
+            if (autoPlayResume_ && shell_ != nullptr && !road.data.empty()) {
+                autoPlayResume_ = false;
+                const int playIndex =
+                    focusIndex >= 0 && focusIndex < static_cast<int>(road.data.size())
+                        ? focusIndex
+                        : 0;
+                const std::string playName =
+                    playIndex < static_cast<int>(allNames.size()) ? allNames[playIndex]
+                                                                  : "第" + std::to_string(playIndex + 1) + "集";
+                openPlayer(shell_, item, plugin.name, road.data[static_cast<size_t>(playIndex)],
+                           playName, playIndex, road.data, allNames, road.name, source,
+                           resumePlayPosition_);
+            }
         };
 
         roadRow->setSelectCallback([roadRow, renderRoad](int index, bool) {
@@ -984,10 +1003,10 @@ void openPlayer(Shell* shell, const BangumiItem& item, const std::string& plugin
                 const std::string& episodeUrl, const std::string& episodeName, int episodeIndex,
                 const std::vector<std::string>& roadEpisodes,
                 const std::vector<std::string>& roadNames, const std::string& roadName,
-                const std::string& sourceUrl) {
+                const std::string& sourceUrl, double initialPosition) {
     if (shell == nullptr) return;
     openPlayerOverlay(shell, item, pluginName, episodeUrl, episodeName, episodeIndex, roadEpisodes,
-                      roadNames, roadName, sourceUrl);
+                      roadNames, roadName, sourceUrl, initialPosition);
 }
 
 // ------------------------------------------------------------ rule manager ---
