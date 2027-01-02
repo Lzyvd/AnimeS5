@@ -88,6 +88,7 @@ cd "${WORK_DIR}/ffmpeg-build"
     --enable-libharfbuzz \
     --enable-libass \
     --enable-libx264 \
+    --enable-libdav1d \
     --enable-lzma \
     --enable-zlib \
     --enable-iconv \

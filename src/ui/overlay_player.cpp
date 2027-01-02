@@ -760,7 +760,6 @@ public:
         };
         addButton("弹幕", [this]() { toggleDanmaku(); });
         addButton("倍速", [this]() { pickSpeed(); });
-        addButton("超分", [this]() { pickSuperResolution(); });
         addButton("选集", [this]() { openEpisodePicker(); });
         content->addView(transportRow);
 
@@ -1124,16 +1123,9 @@ private:
             player_->setVolume(settings.getInt(settings::kPlayerVolume, 100));
             player_->setSpeed(settings.getDouble(settings::kPlayerSpeed, 1.0));
 
-            // Super resolution is applied before playback starts, because mpv
-            // reads the shader chain when it opens the file.
-            const SuperResolutionMode mode = superResolutionMode();
-            if (mode != SuperResolutionMode::Off) {
-                const std::string chain = shaderChain(mode, superResolutionShader());
-                if (!chain.empty()) {
-                    player_->setShader(chain);
-                    logLine("超分辨率: " + superResolutionLabel(mode));
-                }
-            }
+            // Super resolution is hidden for now; it is not applied even if
+            // an earlier version left it switched on.
+            player_->clearShader();
 
             bindPlayerCallbacks(playGeneration_);
 
@@ -1213,6 +1205,7 @@ private:
         std::map<std::string, std::string> headers;
         headers["user-agent"] = HttpClient::instance().userAgent();
         player_->open(episodeUrl_, headers);
+        player_->setPaused(false);
     }
 
     void resolveAndPlay() {
@@ -1299,6 +1292,7 @@ private:
                 markStage("animes5: player-open");
                 playUrl_ = result.url;
                 player_->open(result.url, headers);
+                player_->setPaused(false);
             });
         });
     }
@@ -1609,6 +1603,37 @@ private:
         return std::to_string(static_cast<int>(std::lround(bitsPerSecond / 1000.0))) + " kb/s";
     }
 
+    static std::string channelText(int channels)
+    {
+        if (channels == 1) return "1 声道（单声道）";
+        if (channels == 2) return "2 声道（立体声）";
+        if (channels == 6) return "6 声道（5.1）";
+        if (channels == 8) return "8 声道（7.1）";
+        if (channels > 0) return std::to_string(channels) + " 声道";
+        return "";
+    }
+
+    static std::string sampleRateText(int rate)
+    {
+        if (rate <= 0) return "";
+        if (rate % 1000 == 0) return std::to_string(rate / 1000) + " kHz";
+        return formatDouble(rate / 1000.0, 1) + " kHz";
+    }
+
+    static std::string colorValue(const std::string& value)
+    {
+        if (value.empty() || value == "unknown") return "";
+        if (value == "bt709") return "BT.709";
+        if (value == "bt2020nc" || value == "bt2020c") return "BT.2020";
+        if (value == "smpte170m") return "BT.601";
+        if (value == "bt1886") return "BT.1886";
+        if (value == "smpte2084") return "PQ";
+        if (value == "arib-std-b67") return "HLG";
+        if (value == "limited") return "TV（有限）";
+        if (value == "full") return "PC（完整）";
+        return value;
+    }
+
     void updateVideoStats()
     {
         if (videoView == nullptr) return;
@@ -1629,10 +1654,22 @@ private:
         std::vector<std::string> lines;
         lines.push_back("视频信息");
 
-        std::string codec = trim(prop("video-codec"));
+        const std::string codecFull = trim(prop("video-codec"));
         const std::string format = trim(prop("video-format"));
         const std::string pix = trim(prop("video-params/pixelformat"));
-        if (codec.empty()) codec = format.empty() ? lastState_.videoCodec : format;
+        const bool hardware = codecFull.find("_ps5") != std::string::npos ||
+                              codecFull.find("PS5") != std::string::npos ||
+                              codecFull.find("ps5") != std::string::npos;
+        std::string decoderName = format.empty() ? lastState_.videoCodec : format;
+        if (decoderName.empty()) {
+            const size_t space = codecFull.find(' ');
+            decoderName = space == std::string::npos ? codecFull : codecFull.substr(0, space);
+        }
+        lines.push_back(std::string("解码方式: ") + (hardware ? "硬件解码（主机解码芯片）"
+                                                              : "软件解码（CPU）"));
+
+        std::string codec = codecFull;
+        if (codec.empty()) codec = decoderName;
         std::string codecLine = "编码: " + (codec.empty() ? std::string("未知") : codec);
         if (!format.empty() && codec != format) codecLine += " (" + format + ")";
         if (!pix.empty()) codecLine += " · " + pix;
@@ -1644,9 +1681,15 @@ private:
         int height = lastState_.height;
         if (width <= 0) width = static_cast<int>(parseInt(prop("width"), 0));
         if (height <= 0) height = static_cast<int>(parseInt(prop("height"), 0));
-        lines.push_back("分辨率: " + (width > 0 && height > 0
-                                         ? std::to_string(width) + "×" + std::to_string(height)
-                                         : std::string("未知")));
+        std::string resLine = "分辨率: " + (width > 0 && height > 0
+                                                ? std::to_string(width) + "×" + std::to_string(height)
+                                                : std::string("未知"));
+        const int dw = static_cast<int>(parseInt(prop("dwidth"), 0));
+        const int dh = static_cast<int>(parseInt(prop("dheight"), 0));
+        if (dw > 0 && dh > 0 && (dw != width || dh != height)) {
+            resLine += "（显示 " + std::to_string(dw) + "×" + std::to_string(dh) + "）";
+        }
+        lines.push_back(resLine);
         lines.push_back("输出分辨率: " + std::to_string(brls::Application::windowWidth) + "×" +
                         std::to_string(brls::Application::windowHeight) + "（渲染 1920×1080）");
 
@@ -1657,18 +1700,66 @@ private:
         if (containerFps > 0.0 && std::fabs(fps - containerFps) > 0.01) {
             fpsLine += "（容器 " + formatDouble(containerFps, 3) + "）";
         }
+        const double displayFps = parseDouble(prop("display-fps"), 0.0);
+        if (displayFps > 0.0) fpsLine += " · 显示 " + formatDouble(displayFps, 2) + " Hz";
         lines.push_back(fpsLine);
 
-        std::string audio = trim(prop("audio-codec"));
+        {
+            std::string colorLine;
+            auto addPart = [&colorLine](const std::string& text) {
+                if (text.empty()) return;
+                if (!colorLine.empty()) colorLine += " · ";
+                colorLine += text;
+            };
+            const std::string levels = colorValue(trim(prop("video-params/colorlevels")));
+            const std::string matrix = colorValue(trim(prop("video-params/colormatrix")));
+            const std::string primaries = colorValue(trim(prop("video-params/primaries")));
+            const std::string gamma = colorValue(trim(prop("video-params/gamma")));
+            if (!levels.empty()) addPart("范围 " + levels);
+            if (!matrix.empty()) addPart("矩阵 " + matrix);
+            if (!primaries.empty()) addPart("原色 " + primaries);
+            if (!gamma.empty()) addPart("传递 " + gamma);
+            if (!colorLine.empty()) lines.push_back("色彩: " + colorLine);
+        }
+
+        std::string audio = trim(prop("audio-codec-name"));
+        if (audio.empty()) audio = trim(prop("audio-codec"));
         if (audio.empty()) audio = lastState_.audioCodec;
-        if (!audio.empty()) {
-            std::string audioLine = "音频: " + audio;
+        {
+            std::string audioLine = "音频: " + (audio.empty() ? std::string("无") : audio);
+            const std::string channels = channelText(
+                static_cast<int>(parseInt(prop("audio-params/channel-count"), 0)));
+            if (!channels.empty()) audioLine += " · " + channels;
+            const std::string sampleRate = sampleRateText(
+                static_cast<int>(parseInt(prop("audio-params/samplerate"), 0)));
+            if (!sampleRate.empty()) audioLine += " · " + sampleRate;
             const double audioBitrate = parseDouble(prop("audio-bitrate"), 0.0);
             if (audioBitrate > 0.0) audioLine += " · " + bitrateText(audioBitrate);
             lines.push_back(audioLine);
         }
         if (lastState_.duration > 0.0) {
-            lines.push_back("时长: " + formatClock(static_cast<int>(std::lround(lastState_.duration))));
+            lines.push_back("时长: " + formatClock(static_cast<int>(std::lround(lastState_.duration))) +
+                            " · 当前 " + formatClock(static_cast<int>(std::lround(lastState_.time))));
+        }
+
+        {
+            const long long decoderDrops = parseInt(prop("decoder-frame-drop-count"), 0);
+            const long long renderDrops = parseInt(prop("frame-drop-count"), 0);
+            lines.push_back("丢帧: 解码 " + std::to_string(decoderDrops) + " · 渲染 " +
+                            std::to_string(renderDrops));
+        }
+        {
+            const double cacheDuration = parseDouble(prop("demuxer-cache-duration"), 0.0);
+            const double cacheSpeed = parseDouble(prop("cache-speed"), 0.0);
+            if (cacheDuration > 0.0 || cacheSpeed > 0.0) {
+                std::string cacheLine = "缓存: ";
+                if (cacheDuration > 0.0) cacheLine += formatDouble(cacheDuration, 1) + " 秒";
+                if (cacheSpeed > 0.0) {
+                    if (cacheDuration > 0.0) cacheLine += " · ";
+                    cacheLine += bitrateText(cacheSpeed * 8.0);
+                }
+                lines.push_back(cacheLine);
+            }
         }
 
         const std::string source = !playUrl_.empty() ? playUrl_ : episodeUrl_;

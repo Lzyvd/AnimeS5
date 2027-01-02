@@ -422,7 +422,7 @@ private:
                 summary->setTextColor(nvgColor(currentScheme().primary));
             }
             summary->setText(text + "\n当前设置：" + proxySummary() +
-                             " · 系统版本 " + std::string("1.0.15"));
+                             " · 系统版本 " + std::string("1.0.16"));
         });
         (void)token;
         (void)shell_;

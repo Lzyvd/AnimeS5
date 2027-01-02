@@ -15,7 +15,7 @@ PS5 一站式追番弹幕平台。兼容 [Kazumi](https://github.com/Predidit/Ka
 
 1. 用 **PS5upload** 连接主机，把 `PPSA99505` 整个文件夹传到 `/data/homebrew/`
    - PS5upload 会把它识别为应用文件夹（依据是 `sce_sys/param.json`）
-   - 也可以先解压 `AnimeS5-PS5-v1.0.15.zip` 再上传，或用 FTP 传到同一路径
+   - 也可以先解压 `AnimeS5-PS5-v1.0.16.zip` 再上传，或用 FTP 传到同一路径
 2. 等 ShadowMountPlus 自动挂载，桌面会出现 **AnimeS5** 图标
 3. 打开即可。首次进入会自动加载默认规则
 
@@ -99,7 +99,6 @@ cmake --build build-desktop -j
 
 - 硬解（4K / HDR）、倍速、选集、线路切换、进度条
 - 弹幕来自免鉴权公开源：腾讯视频、Bilibili（已废弃需要 AppId 签名的弹弹play 直连）
-- **超分辨率**：Anime4K，效率档 / 质量档，片段或计算着色器
 - 播放进度自动记录，「我的 → 观看历史」可续播
 - **播放器操作**：✕ 进入全屏/暂停继续，○ 返回/退出全屏，△ 全屏进度条，
   L1/R1 快退/快进 10 秒（屏幕中央显示 `-10 秒`/`+10 秒`），聚焦视频板块时有高亮边框
@@ -109,7 +108,7 @@ cmake --build build-desktop -j
 - **缓冲网速**：缓冲时显示实时速度（KB/s）
 - **按键提示**：全部使用自绘 PS5 图标（✕ ○ □ △ / L1 R1 L2 R2），不再显示 ABXY
 - **播放测试**：「我的 → 播放设置 → 播放测试」播放内置 6 秒 720p 测试视频
-  （`assets/media/playtest_h264.mp4`、`playtest_h265.mp4`、`playtest_av1.mp4`，通过选集切换 H.264 / H.265 / AV1）
+  （`assets/media/playtest_h264.mp4`、`playtest_h265.mp4`、`playtest_av1.mp4`，通过选集切换 H.264 / H.265 / AV1；AV1 由 dav1d 软件解码）
 - **播放加载显示**（我的 → 播放设置 → 加载显示）：
   - **加载过程（调试，默认）**：在视频区域逐行显示解析请求、HTTP 状态与最终播放地址
   - **加载动画**：显示加载动画与当前阶段文字

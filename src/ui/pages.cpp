@@ -1051,7 +1051,7 @@ public:
             {"下载", "已下载的剧集", [this]() { openSettingsPage(shell_, "downloads"); }},
             {"规则管理", "导入、更新与编辑视频源",
              [this]() { openRuleManager(shell_); }},
-            {"播放设置", "解码、倍速、超分辨率",
+            {"播放设置", "解码、加载显示与缓存",
              [this]() { openSettingsPage(shell_, "player"); }},
             {"快捷轮盘", "全屏 L2 轮盘动作与跳过时长",
              [this]() { openSettingsPage(shell_, "wheel"); }},

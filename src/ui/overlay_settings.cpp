@@ -982,31 +982,8 @@ private:
                       settings::kPlayerHardwareDecode, true);
             addToggle("低内存模式", "降低缓存，适合内存紧张时", settings::kPlayerLowMemory, false);
 
-            // Super resolution.
-            auto* superRow = new SettingRow("超分辨率", "Anime4K 实时超分", []() {});
-            superRow->setValue(superResolutionLabel(superResolutionMode()));
-            superRow->registerClickAction([superRow](brls::View*) {
-                static const SuperResolutionMode kModes[] = {SuperResolutionMode::Off,
-                                                            SuperResolutionMode::Efficiency,
-                                                            SuperResolutionMode::Quality};
-                std::vector<std::string> labels;
-                std::vector<std::string> values;
-                for (SuperResolutionMode mode : kModes) {
-                    labels.push_back(superResolutionLabel(mode));
-                    values.push_back(std::to_string(static_cast<int>(mode)));
-                }
-                pickValue("超分辨率", labels, values,
-                          std::to_string(static_cast<int>(superResolutionMode())),
-                          [superRow](const std::string& value) {
-                              Settings::instance().setInt(settings::kSuperResolutionMode,
-                                                          parseInt(value, 1));
-                              Settings::instance().save();
-                              superRow->setValue(superResolutionLabel(
-                                  static_cast<SuperResolutionMode>(parseInt(value, 1))));
-                          });
-                return true;
-            });
-            list->addView(superRow);
+            // Super resolution is hidden for now: it does not work reliably
+            // and will come back after it has been reworked.
             return;
         }
 
@@ -1317,15 +1294,17 @@ private:
 
         if (id_ == "about") {
             list->addView(makeInfoCard("AnimeS5",
-                                       "版本 1.0.15\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
+                                       "版本 1.0.16\nPS5 一站式追番弹幕平台，兼容 Kazumi 规则。",
                                        true));
+            list->addView(makeInfoCard("项目地址",
+                                       "GitHub：https://github.com/Lzyvd/AnimeS5\n"
+                                       "问题反馈与版本更新：https://github.com/Lzyvd/AnimeS5/releases"));
             list->addView(makeInfoCard("数据来源",
                                        "番剧数据：Bangumi\n弹幕数据：腾讯视频 / Bilibili / 公共弹幕库 / 弹弹play\n"
                                        "规则仓库：KazumiRules（Predidit）"));
             list->addView(makeInfoCard("致谢与许可",
                                        "界面框架：borealis（Apache-2.0）\n"
-                                       "播放核心：mpv / FFmpeg（LGPL / GPL）\n"
-                                       "超分辨率：Anime4K（MIT，bloc97）\n"
+                                       "播放核心：mpv / FFmpeg / dav1d（LGPL / GPL）\n"
                                        "本项目基于 GPL-3.0 开源"));
             return;
         }

@@ -21,7 +21,7 @@
  extern const FFCodec ff_av1_mediacodec_encoder;
 --- a/libavcodec/ps5.c
 +++ b/libavcodec/ps5.c
-@@ -0,0 +1,2030 @@
+@@ -0,0 +1,2109 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -986,9 +986,13 @@
 + * Returns 1 when the parameter set was read.
 + */
 +static int streamParameters(int codec, const uint8_t* annexb, int size, int* profile, int* level, int* width,
-+                            int* height)
++                            int* height, int* viewWidth, int* viewHeight)
 +{
 +    int hevc = codec == VDEC_CODEC_HEVC;
++    if (viewWidth)
++        *viewWidth = 0;
++    if (viewHeight)
++        *viewHeight = 0;
 +
 +    const uint8_t* sps = findParameterSet(annexb, size, hevc ? 33 : 7, hevc);
 +    if (!sps)
@@ -1009,11 +1013,13 @@
 +
 +        VdecBits bits = { payload + 3, (length - 3) * 8, 0 };
 +        bitsUe(&bits);  // the number of the parameter set
++        int chromaFormatIdc = 1;
 +        if (profileIdc == 100 || profileIdc == 110 || profileIdc == 122 || profileIdc == 244 ||
 +            profileIdc == 44 || profileIdc == 83 || profileIdc == 86 || profileIdc == 118 ||
 +            profileIdc == 128 || profileIdc == 138 || profileIdc == 139 || profileIdc == 134 ||
 +            profileIdc == 135) {
 +            int chroma = (int)bitsUe(&bits);
++            chromaFormatIdc = chroma;
 +            if (chroma == 3)
 +                bitsGet(&bits, 1);
 +            bitsUe(&bits);  // the depth of the luma
@@ -1047,14 +1053,37 @@
 +        int codedWidth  = ((int)bitsUe(&bits) + 1) * 16;
 +        int codedHeight = ((int)bitsUe(&bits) + 1) * 16;
 +        int onlyFrames  = (int)bitsGet(&bits, 1);
-+        if (!onlyFrames)
++        if (!onlyFrames) {
 +            codedHeight *= 2;
++            bitsGet(&bits, 1);  // mb_adaptive_frame_field_flag
++        }
++        bitsGet(&bits, 1);  // direct_8x8_inference_flag
++        int visibleWidth  = codedWidth;
++        int visibleHeight = codedHeight;
++        if (bitsGet(&bits, 1)) {  // frame_cropping_flag
++            int left   = (int)bitsUe(&bits);
++            int right  = (int)bitsUe(&bits);
++            int top    = (int)bitsUe(&bits);
++            int bottom = (int)bitsUe(&bits);
++            int unitX  = (chromaFormatIdc == 0 || chromaFormatIdc == 3) ? 1 : 2;
++            int unitY  = (chromaFormatIdc == 0 ? 1 : (chromaFormatIdc == 1 ? 2 : 1)) * (2 - onlyFrames);
++            int cropW  = unitX * (left + right);
++            int cropH  = unitY * (top + bottom);
++            if (cropW > 0 && cropW < codedWidth)
++                visibleWidth = codedWidth - cropW;
++            if (cropH > 0 && cropH < codedHeight)
++                visibleHeight = codedHeight - cropH;
++        }
 +
 +        *profile = profileIdc;
 +        *level   = levelIdc;
 +        if (codedWidth > 0 && codedHeight > 0) {
 +            *width  = codedWidth;
 +            *height = codedHeight;
++            if (viewWidth)
++                *viewWidth = visibleWidth;
++            if (viewHeight)
++                *viewHeight = visibleHeight;
 +        }
 +        return 1;
 +    }
@@ -1134,12 +1163,32 @@
 +        bitsGet(&bits, 1);
 +    int picWidth  = (int)bitsUe(&bits);
 +    int picHeight = (int)bitsUe(&bits);
++    int visibleWidth  = picWidth;
++    int visibleHeight = picHeight;
++    if (picWidth > 0 && picHeight > 0 && bitsGet(&bits, 1)) {  // conformance_window_flag
++        int left   = (int)bitsUe(&bits);
++        int right  = (int)bitsUe(&bits);
++        int top    = (int)bitsUe(&bits);
++        int bottom = (int)bitsUe(&bits);
++        int unitX  = (chroma == 1 || chroma == 2) ? 2 : 1;
++        int unitY  = chroma == 1 ? 2 : 1;
++        int cropW  = unitX * (left + right);
++        int cropH  = unitY * (top + bottom);
++        if (cropW > 0 && cropW < picWidth)
++            visibleWidth = picWidth - cropW;
++        if (cropH > 0 && cropH < picHeight)
++            visibleHeight = picHeight - cropH;
++    }
 +
 +    if (picWidth > 0 && picHeight > 0 && levelIdc > 0) {
 +        *profile = profileIdc;
 +        *level   = levelIdc;
 +        *width   = picWidth;
 +        *height  = picHeight;
++        if (viewWidth)
++            *viewWidth = visibleWidth;
++        if (viewHeight)
++            *viewHeight = visibleHeight;
 +        ok = 1;
 +    }
 +    (void)profileSpace;
@@ -1394,13 +1443,13 @@
 + * Hands the picture the chip produced to the caller.
 + */
 +
-+static void setPictureProps(AVCodecContext* avctx, AVFrame* frame, const VdecOutput* out,
-+                            int64_t pts, int tenBit)
++static void setPictureProps(AVCodecContext* avctx, AVFrame* frame, uint32_t viewWidth,
++                            uint32_t viewHeight, int64_t pts, int tenBit)
 +{
 +    Ps5Context* ps5 = avctx->priv_data;
 +    frame->format      = tenBit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-+    frame->width       = out->frame_width;
-+    frame->height      = out->frame_height;
++    frame->width       = (int)viewWidth;
++    frame->height      = (int)viewHeight;
 +    frame->pts         = pts;
 +    frame->color_range = AVCOL_RANGE_MPEG;
 +    if (ps5->dovi_profile == 8 && ps5->dovi_compat_id == 4) {
@@ -1422,11 +1471,11 @@
 +{
 +    Ps5Context* ps5 = avctx->priv_data;
 +    size_t pitch;
-+    size_t surface_height;
 +    size_t surface_luma;
 +    size_t luma;
 +    size_t chroma;
 +    size_t needed;
++    size_t dst_luma;
 +    int ret;
 +    int64_t start;
 +    uint32_t bpp;
@@ -1440,33 +1489,43 @@
 +        return AVERROR_INVALIDDATA;
 +    }
 +
-+    const uint32_t width  = out->frame_width;
-+    const uint32_t height = out->frame_height;
-+    if ((ps5->roomWidth > 0 && width > (uint32_t)ps5->roomWidth) ||
-+        (ps5->roomHeight > 0 && height > (uint32_t)ps5->roomHeight)) {
++    const uint32_t codedWidth  = out->frame_width;
++    const uint32_t codedHeight = out->frame_height;
++    if ((ps5->roomWidth > 0 && codedWidth > (uint32_t)ps5->roomWidth) ||
++        (ps5->roomHeight > 0 && codedHeight > (uint32_t)ps5->roomHeight)) {
 +        fprintf(stderr,
 +                "[wiliwili] the console's decoder: picture %ux%u does not fit the room %dx%d\n",
-+                width, height, ps5->roomWidth, ps5->roomHeight);
++                codedWidth, codedHeight, ps5->roomWidth, ps5->roomHeight);
 +        return AVERROR_INVALIDDATA;
 +    }
 +
++    // The picture that is shown is the cropped one (1920x1080); the buffer
++    // the chip filled holds the coded one (1920x1088).
++    uint32_t viewWidth  = codedWidth;
++    uint32_t viewHeight = codedHeight;
++    if (avctx->width > 0 && (uint32_t)avctx->width <= codedWidth)
++        viewWidth = (uint32_t)avctx->width;
++    if (avctx->height > 0 && (uint32_t)avctx->height <= codedHeight)
++        viewHeight = (uint32_t)avctx->height;
++
 +    bpp       = ps5->tenBit ? 2 : 1;
-+    row_bytes = width * bpp;
-+    size_t samples = out->frame_pitch ? out->frame_pitch : width;
++    row_bytes = viewWidth * bpp;
++    size_t samples = out->frame_pitch ? out->frame_pitch : codedWidth;
 +    pitch = out->frame_pitch_in_bytes;
-+    if (pitch < (size_t)row_bytes) {
++    if (pitch < (size_t)(codedWidth * bpp)) {
 +        pitch = samples * bpp;
-+        if (pitch < (size_t)row_bytes)
-+            pitch = row_bytes;
++        if (pitch < (size_t)(codedWidth * bpp))
++            pitch = (size_t)(codedWidth * bpp);
 +    }
-+    // The chip's picture buffer is pitch * height * 1.5 bytes. A bogus pitch
-+    // or height from the driver must never turn into an out-of-bounds copy.
-+    if (pitch > ((size_t)16 << 20) || height > 16384 || width > 16384)
++    // The chip's picture buffer is pitch * codedHeight * 1.5 bytes. A bogus
++    // pitch or height from the driver must never turn into an out-of-bounds
++    // copy.
++    if (pitch > ((size_t)16 << 20) || codedHeight > 16384 || codedWidth > 16384 ||
++        viewHeight > codedHeight || viewWidth > codedWidth)
 +        return AVERROR_INVALIDDATA;
-+    surface_height = (size_t)height;
-+    luma           = pitch * height;
-+    chroma         = pitch * (height / 2);
-+    surface_luma   = pitch * surface_height;
++    luma           = pitch * codedHeight;
++    chroma         = pitch * (codedHeight / 2);
++    surface_luma   = pitch * codedHeight;
 +    needed         = luma + chroma;
 +    size_t srcSize = out->frame_buffer_size ? (size_t)out->frame_buffer_size : ps5->frameSize;
 +    if (ps5->frameSize && needed > ps5->frameSize) {
@@ -1491,18 +1550,20 @@
 +        if (log_surf_once < 10) {
 +            log_surf_once++;
 +            fprintf(stderr,
-+                    "[ps5_surf] 10bit=%d frame=%ux%u pitch_s=%u pitch_b=%u pitch=%zu row_b=%u "
++                    "[ps5_surf] 10bit=%d frame=%ux%u view=%ux%u pitch_s=%u pitch_b=%u pitch=%zu row_b=%u "
 +                    "fmt=0x%x slot=%d\n",
-+                    ps5->tenBit, width, height, out->frame_pitch, out->frame_pitch_in_bytes, pitch,
-+                    row_bytes, out->frame_format, slot);
++                    ps5->tenBit, codedWidth, codedHeight, viewWidth, viewHeight, out->frame_pitch,
++                    out->frame_pitch_in_bytes, pitch, row_bytes, out->frame_format, slot);
 +        }
 +    }
 +
-+    setPictureProps(avctx, frame, out, pts, ps5->tenBit);
++    setPictureProps(avctx, frame, viewWidth, viewHeight, pts, ps5->tenBit);
 +
 +    if (avctx->pix_fmt != frame->format || avctx->width != frame->width || avctx->height != frame->height) {
 +        avctx->pix_fmt = frame->format;
 +        ff_set_dimensions(avctx, frame->width, frame->height);
++        avctx->coded_width  = codedWidth;
++        avctx->coded_height = codedHeight;
 +    }
 +
 +    ret = ff_get_buffer(avctx, frame, 0);
@@ -1518,21 +1579,23 @@
 +    if (ret < 0) {
 +        // ff_get_buffer clears the frame on failure. Keep the old manual
 +        // allocation as a last resort, with the same checked pitch.
-+        AVBufferRef* buf = av_buffer_alloc(needed + AV_INPUT_BUFFER_PADDING_SIZE);
++        const size_t visibleChromaHeight = (viewHeight + 1) / 2;
++        const size_t visibleBytes = pitch * viewHeight + pitch * visibleChromaHeight;
++        AVBufferRef* buf = av_buffer_alloc(visibleBytes + AV_INPUT_BUFFER_PADDING_SIZE);
 +        if (!buf)
 +            return AVERROR(ENOMEM);
-+        memset(buf->data + needed, 0, AV_INPUT_BUFFER_PADDING_SIZE);
++        memset(buf->data + visibleBytes, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 +        frame->buf[0]       = buf;
 +        frame->data[0]      = buf->data;
-+        frame->data[1]      = buf->data + luma;
++        frame->data[1]      = buf->data + pitch * viewHeight;
 +        frame->linesize[0]  = (int)pitch;
 +        frame->linesize[1]  = (int)pitch;
 +        frame->extended_data = frame->data;
-+        setPictureProps(avctx, frame, out, pts, ps5->tenBit);
++        setPictureProps(avctx, frame, viewWidth, viewHeight, pts, ps5->tenBit);
 +    } else {
 +        // The picture the chip filled is described after ff_get_buffer: a
 +        // failed call would have cleared the format and size again.
-+        setPictureProps(avctx, frame, out, pts, ps5->tenBit);
++        setPictureProps(avctx, frame, viewWidth, viewHeight, pts, ps5->tenBit);
 +    }
 +
 +    if (avctx->color_trc != frame->color_trc || avctx->color_primaries != frame->color_primaries || avctx->colorspace != frame->colorspace) {
@@ -1545,35 +1608,36 @@
 +    // processor is worth knowing about on a 4K video.
 +    start = av_gettime_relative();
 +    src_chroma = (const uint8_t*)out->frame_buffer + surface_luma;
-+    chroma_height = height / 2;
++    chroma_height = (viewHeight + 1) / 2;
++    dst_luma = (size_t)frame->linesize[0] * viewHeight;
 +
 +    if (ps5->tenBit) {
-+        for (y = 0; y < height; y++) {
++        for (y = 0; y < viewHeight; y++) {
 +            uint16_t* dst16 = (uint16_t*)(frame->data[0] + (size_t)y * frame->linesize[0]);
 +            const uint16_t* src16 = (const uint16_t*)((const uint8_t*)out->frame_buffer + (size_t)y * pitch);
-+            for (size_t x = 0; x < width; x++) {
++            for (size_t x = 0; x < viewWidth; x++) {
 +                dst16[x] = (uint16_t)(src16[x] << 6);
 +            }
 +        }
 +        for (y = 0; y < chroma_height; y++) {
 +            uint16_t* dst16 = (uint16_t*)(frame->data[1] + (size_t)y * frame->linesize[1]);
 +            const uint16_t* src16 = (const uint16_t*)(src_chroma + (size_t)y * pitch);
-+            for (size_t x = 0; x < width; x++) {
++            for (size_t x = 0; x < viewWidth; x++) {
 +                dst16[x] = (uint16_t)(src16[x] << 6);
 +            }
 +        }
 +    } else {
 +        if (frame->linesize[0] == (int)pitch && pitch == row_bytes) {
-+            memcpy(frame->data[0], out->frame_buffer, luma);
++            memcpy(frame->data[0], out->frame_buffer, pitch * viewHeight);
 +        } else {
-+            for (y = 0; y < height; y++) {
++            for (y = 0; y < viewHeight; y++) {
 +                memcpy(frame->data[0] + (size_t)y * frame->linesize[0],
 +                       (const uint8_t*)out->frame_buffer + (size_t)y * pitch,
 +                       row_bytes);
 +            }
 +        }
 +        if (frame->linesize[1] == (int)pitch && pitch == row_bytes) {
-+            memcpy(frame->data[1], src_chroma, chroma);
++            memcpy(frame->data[1], src_chroma, pitch * chroma_height);
 +        } else {
 +            for (y = 0; y < chroma_height; y++) {
 +                memcpy(frame->data[1] + (size_t)y * frame->linesize[1],
@@ -1582,6 +1646,7 @@
 +            }
 +        }
 +    }
++    (void)dst_luma;
 +    {
 +        static double copyMs = 0;
 +        static double copyAt = 0;
@@ -1924,8 +1989,10 @@
 +    int streamLevel        = 0;
 +    int streamWidth        = 0;
 +    int streamHeight       = 0;
++    int displayWidth       = 0;
++    int displayHeight      = 0;
 +    if (streamParameters(codec, extra, extraSize, &streamProfileValue, &streamLevel, &streamWidth,
-+                         &streamHeight)) {
++                         &streamHeight, &displayWidth, &displayHeight)) {
 +        profile = streamProfileValue;
 +        level   = streamLevel;
 +        // The room the chip gets holds the picture as it is coded: the
@@ -1935,18 +2002,30 @@
 +            height = (streamHeight + 63) & ~63;
 +        }
 +    }
++    if (displayWidth <= 0 || displayWidth > streamWidth)
++        displayWidth = streamWidth;
++    if (displayHeight <= 0 || displayHeight > streamHeight)
++        displayHeight = streamHeight;
 +    if (codec == VDEC_CODEC_HEVC && profile == FF_PROFILE_HEVC_MAIN_10)
 +        ps5->tenBit = 1;
 +
 +    avctx->pix_fmt = ps5->tenBit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-+    if (streamWidth > 0 && streamHeight > 0)
-+        ff_set_dimensions(avctx, streamWidth, streamHeight);
++    if (displayWidth > 0 && displayHeight > 0) {
++        // The picture the chip decodes includes the encoder's padding (for
++        // H.264 1080p that is a coded height of 1088); the stream's cropping
++        // gives the size that is meant to be shown. Handing the padded size
++        // to the player makes it letterbox a 1088-line picture and resample
++        // it, which shows as small side bars and a softer picture.
++        ff_set_dimensions(avctx, displayWidth, displayHeight);
++        avctx->coded_width  = streamWidth;
++        avctx->coded_height = streamHeight;
++    }
 +
 +    // Vertical video check: PS5 hardware decoder does not support portrait/vertical
 +    // frames where height > width or height > 1088 for H.264.
 +    // Fallback immediately to software decoder so vertical live streams play smoothly.
-+    int checkW = streamWidth > 0 ? streamWidth : avctx->width;
-+    int checkH = streamHeight > 0 ? streamHeight : avctx->height;
++    int checkW = displayWidth > 0 ? displayWidth : avctx->width;
++    int checkH = displayHeight > 0 ? displayHeight : avctx->height;
 +    if (checkW > 0 && checkH > 0 && (checkH > checkW || (codec == VDEC_CODEC_AVC && checkH > 1088))) {
 +        av_log(avctx, AV_LOG_INFO, "The console video decoder: vertical video (%dx%d) not supported by hardware, fallback to software\n",
 +               checkW, checkH);
@@ -1958,9 +2037,9 @@
 +    // The chip's decoder is not made for threads: one thread does the work.
 +    avctx->thread_count = 1;
 +
-+    fprintf(stderr, "[wiliwili] the console's decoder: %s profile %d, level %d, %dx%d, %s\n",
-+            codec == VDEC_CODEC_HEVC ? "HEVC" : "H.264", profile, level, width, height,
-+            ps5->tenBit ? "10 bit" : "8 bit");
++    fprintf(stderr, "[wiliwili] the console's decoder: %s profile %d, level %d, %dx%d (coded %dx%d), %s\n",
++            codec == VDEC_CODEC_HEVC ? "HEVC" : "H.264", profile, level, displayWidth,
++            displayHeight, streamWidth, streamHeight, ps5->tenBit ? "10 bit" : "8 bit");
 +    {
 +        // The parameter sets that go in front of every picture: their size
 +        // and their first bytes say whether the stream gave any.
